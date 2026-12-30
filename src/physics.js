@@ -508,12 +508,15 @@ export class PoliceChaseManager {
 
     this.nearestDist = 999;
     this.nearestApproachSpeed = 0;
+    this.proximityDanger = 0; // 0..1 ramps up as interceptors close within 38m
     this.maxUnits = 4;
 
-    // Constant-count pool of 2 dynamic scene PointLights cast onto the wet road by the 2 nearest Police Interceptors!
+    // 4 high-intensity wide-radius dynamic PointLights reflecting vivid red/blue police strobes across wet asphalt & skyscrapers!
     this.sirenLightPool = [
-      new THREE.PointLight(0xff1826, 0, 56, 1.55),
-      new THREE.PointLight(0x1888ff, 0, 56, 1.55),
+      new THREE.PointLight(0xff1428, 0, 88, 1.35),
+      new THREE.PointLight(0x1478ff, 0, 88, 1.35),
+      new THREE.PointLight(0xff1428, 0, 82, 1.40),
+      new THREE.PointLight(0x1478ff, 0, 82, 1.40),
     ];
     for (const pl of this.sirenLightPool) {
       this.scene.add(pl);
@@ -767,43 +770,47 @@ export class PoliceChaseManager {
         unit.speed *= Math.pow(0.24, clampedDt);
       } else {
         const playerSpd = Math.max(0, player.forwardSpeed);
-        let desiredSpeed = Math.max(42, playerSpd + 8 + this.wantedLevel * 3.0);
+        const heatMult = 1.0 + (this.wantedLevel - 1) * 0.08;
+        const maxCopSpd = this.wantedLevel >= 4 ? 128 : 118;
+        let desiredSpeed = Math.max(44, playerSpd + (7 + this.wantedLevel * 3.4));
 
         if (distAlong > 18) {
-          // Aggressive catch-up surge to match and overtake the player!
-          desiredSpeed = Math.min(124, Math.max(64, playerSpd + 28 + this.wantedLevel * 3.0));
+          // Aggressive catch-up surge escalating sharply across 1★-5★ heat levels
+          desiredSpeed = Math.min(maxCopSpd, Math.max(66, playerSpd + (26 + this.wantedLevel * 4.2)));
         } else if (distAlong > 0) {
-          // Pull right alongside & push slightly ahead to box/PIT
-          desiredSpeed = Math.min(118, Math.max(44, playerSpd + 10 + this.wantedLevel * 1.8));
+          // Pull right alongside & push into coordinated pincer/box-in formation
+          desiredSpeed = Math.min(maxCopSpd - 4, Math.max(46, playerSpd + (8 + this.wantedLevel * 2.2)));
         } else if (distAlong > -18) {
-          // Just ahead of player: pace slightly slower and weave to block!
-          desiredSpeed = Math.max(22, playerSpd - 4);
+          // Front rolling blocker pacing ahead & weaving aggressively at Heat 2★+
+          desiredSpeed = Math.max(24, playerSpd - (this.wantedLevel >= 3 ? 2.5 : 4.5));
         } else {
-          // Well ahead: slow down to force an intercept/rolling roadblock
-          desiredSpeed = Math.max(26, playerSpd - 16);
+          // Well ahead: slow down to set rolling roadblock trap
+          desiredSpeed = Math.max(28, playerSpd - 14);
         }
 
-        const accelRate = desiredSpeed > unit.speed ? 3.8 : 4.5;
+        const accelRate = (desiredSpeed > unit.speed ? 4.0 : 4.8) * heatMult;
         unit.speed += (desiredSpeed - unit.speed) * Math.min(1, clampedDt * accelRate);
 
-        // Tactical Steering: Weave to block ahead, flank & PIT-nudge alongside!
-        if (distAlong < -4 && distAlong > -65) {
-          // Rolling blocker weaving directly into player's projected lane
-          const weave = Math.sin(this.aiClock * 2.6 + i * 2.1) * 2.1;
+        // Escalating Tactical Steering: 1★ tailing -> 2★ rolling weave -> 3★+ pincer flank -> 4★-5★ coordinated box-in PIT!
+        if (distAlong < -4 && distAlong > -68) {
+          const weaveFreq = 2.4 + this.wantedLevel * 0.35;
+          const weaveAmp = this.wantedLevel >= 3 ? 2.6 : 1.9;
+          const weave = Math.sin(this.aiClock * weaveFreq + i * 2.1) * weaveAmp;
           unit.targetLateral = THREE.MathUtils.clamp(playerLat + weave, -9.0, 9.0);
-        } else if (Math.abs(distAlong) <= 10) {
-          // Close-quarters PIT maneuver pressure
-          unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * 1.85, -9.2, 9.2);
+        } else if (Math.abs(distAlong) <= 12) {
+          // Coordinated left/right box-in & PIT maneuver pressure tighter at high heat
+          const boxOffset = this.wantedLevel >= 4 ? 1.55 : 1.95;
+          unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * boxOffset, -9.2, 9.2);
         } else {
-          // Closing from behind: align to flank side
-          unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * 2.8, -9.0, 9.0);
+          // Closing from behind: flank both left & right lanes
+          unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * (this.wantedLevel >= 3 ? 2.3 : 3.0), -9.0, 9.0);
         }
       }
 
       // Advance along unified spline
       unit.u = (((unit.u + (unit.speed * clampedDt) / totalLen) % 1) + 1) % 1;
       const latDelta = unit.targetLateral - unit.lateral;
-      const latStep = latDelta * Math.min(1, clampedDt * 3.4);
+      const latStep = latDelta * Math.min(1, clampedDt * (3.4 + this.wantedLevel * 0.25));
       unit.lateral = THREE.MathUtils.clamp(unit.lateral + latStep, -9.6, 9.6);
       unit.steerVisual = THREE.MathUtils.clamp(-latDelta * 0.08, -0.45, 0.45);
 
@@ -832,7 +839,7 @@ export class PoliceChaseManager {
         nearestApproach = relVel.dot(toPlayer);
       }
 
-      if (dist < 13.0) closeCopCount++;
+      if (dist < 13.5) closeCopCount++;
 
       unit.model.updateSirens(clampedDt, unit.speed, false, unit.steerVisual);
       lightCandidates.push({
@@ -894,15 +901,15 @@ export class PoliceChaseManager {
       }
     }
 
-    // Assign our 2 pooled dynamic PointLights to the 2 nearest Police Interceptors (casts bright red/blue glow on wet asphalt!)
+    // Assign 4 high-intensity dynamic PointLights to nearest interceptors (casts vivid red/blue strobes across wet asphalt & nearby skyscrapers!)
     lightCandidates.sort((a, b) => a.dist - b.dist);
     for (let k = 0; k < this.sirenLightPool.length; k++) {
       const pl = this.sirenLightPool[k];
       const cand = lightCandidates[k];
-      if (enableExtraLights && cand && cand.dist < 105) {
-        pl.position.set(cand.pos.x, cand.pos.y + 2.1, cand.pos.z);
+      if (enableExtraLights && cand && cand.dist < 135) {
+        pl.position.set(cand.pos.x, cand.pos.y + 2.6, cand.pos.z);
         pl.color.setHex(cand.hex);
-        pl.intensity = 44 * cand.strength;
+        pl.intensity = (k < 2 ? 84 : 62) * cand.strength;
       } else {
         pl.intensity = 0;
       }
@@ -910,6 +917,7 @@ export class PoliceChaseManager {
 
     this.nearestDist = nearestDist;
     this.nearestApproachSpeed = nearestApproach;
+    this.proximityDanger = THREE.MathUtils.clamp(1.0 - (nearestDist - 8.0) / 34.0, 0, 1);
 
     // Solo mode speeding pursuit evasion check
     if (!this.active && this.speedingPursuit) {
@@ -966,12 +974,18 @@ export class RaceManager {
     this.raceTime = 0;
     this.finished = false;
     this.playerPosition = 4;
+    this.prevPlayerPosition = 4;
+    this.overtakeCooldown = 0;
     this.totalRacers = 6;
     this.lastCheckpoint = 0; // 0..3 within current lap
     this.checkpointTime = 0;
     this.aiClock = 0;
     this.standings = [];
     this.rivals = [];
+    this.slipstreamStrength = 0; // 0..1 visible wind-draft + speed boost when trailing a rival
+    this.gapAheadSec = null;
+    this.gapBehindSec = null;
+    this.countdownActive = false;
 
     // Scratch pool (zero per-frame allocations across 5 AI rivals)
     this._rFwd = new THREE.Vector3();
@@ -1042,6 +1056,11 @@ export class RaceManager {
     this.checkpointTime = 0;
     this.aiClock = 0;
     this.playerPosition = 4;
+    this.prevPlayerPosition = 4;
+    this.overtakeCooldown = 0;
+    this.slipstreamStrength = 0;
+    this.gapAheadSec = null;
+    this.gapBehindSec = null;
     const len = this.track.totalLength;
 
     for (let i = 0; i < this.rivals.length; i++) {
@@ -1120,6 +1139,22 @@ export class RaceManager {
     this.standings = entries;
     const idx = entries.findIndex((e) => e.isPlayer);
     this.playerPosition = idx >= 0 ? idx + 1 : 1;
+
+    // Live time gaps to car directly ahead and behind
+    const refSpeed = Math.max(58, player.forwardSpeed);
+    const len = this.track.totalLength;
+    if (idx > 0) {
+      const aheadDist = Math.max(0, (entries[idx - 1].progress - playerProgress) * len);
+      this.gapAheadSec = aheadDist / refSpeed;
+    } else {
+      this.gapAheadSec = null;
+    }
+    if (idx >= 0 && idx < entries.length - 1) {
+      const behindDist = Math.max(0, (playerProgress - entries[idx + 1].progress) * len);
+      this.gapBehindSec = behindDist / refSpeed;
+    } else {
+      this.gapBehindSec = null;
+    }
     return entries;
   }
 
@@ -1128,6 +1163,34 @@ export class RaceManager {
 
     const clampedDt = Math.min(dt, 0.04);
     this.aiClock += clampedDt;
+    if (this.overtakeCooldown > 0) this.overtakeCooldown = Math.max(0, this.overtakeCooldown - clampedDt);
+
+    // Hold grid during crisp 3-2-1-GO! start countdown
+    if (this.countdownActive) {
+      this.slipstreamStrength = 0;
+      for (let i = 0; i < this.rivals.length; i++) {
+        const r = this.rivals[i];
+        r.model.root.visible = true;
+        r.model.updateVisuals(clampedDt, {
+          forwardSpeed: 0,
+          speedKmh: 0,
+          steerAngle: 0,
+          braking: true,
+          driftSlip: 0,
+          nitroActive: false,
+          grounded: true,
+          suspensionHeave: 0,
+          pitchAngle: 0,
+          rollAngle: 0,
+          inTunnel: false,
+          darkness,
+        });
+      }
+      this.buildStandings(player);
+      this.prevPlayerPosition = this.playerPosition;
+      return;
+    }
+
     if (!this.finished) {
       this.raceTime += clampedDt;
     }
@@ -1156,6 +1219,8 @@ export class RaceManager {
         this.cb.onRaceFinish(this.playerPosition, this.raceTime, player.bestLapTime, finalStandings);
       }
     }
+
+    let bestSlip = 0;
 
     // Update all 5 Persistent, Clean-Racing AI Rivals (always visible, smart rubber-banding, never intentionally ram player)
     for (let i = 0; i < this.rivals.length; i++) {
@@ -1228,6 +1293,15 @@ export class RaceManager {
         desiredLat = Math.abs(candidateLat) <= 8.8 ? candidateLat : (playerLat - passSide * 4.4);
       }
 
+      // Slipstream Drafting Detection: player trailing 6..34m behind rival within 2.65m lane alignment at >120 km/h
+      const aheadM = -distAlongP; // positive when rival is ahead of player
+      const latGap = Math.abs(playerLat - r.lateral);
+      if (aheadM > 6.0 && aheadM < 34.0 && latGap < 2.65 && player.speedKmh > 120) {
+        const distFactor = 1.0 - Math.abs(aheadM - 16.0) / 20.0;
+        const latFactor = 1.0 - latGap / 2.65;
+        bestSlip = Math.max(bestSlip, THREE.MathUtils.clamp(distFactor * latFactor * 1.35, 0, 1));
+      }
+
       r.targetLateral = THREE.MathUtils.clamp(desiredLat, -8.8, 8.8);
       const latDelta = r.targetLateral - r.lateral;
       const latStep = latDelta * Math.min(1, clampedDt * 3.4);
@@ -1283,7 +1357,24 @@ export class RaceManager {
       }
     }
 
-    this.buildStandings(player);
+    // Smooth slipstream buildup + real aerodynamic draft acceleration & gentle N2O recharge!
+    this.slipstreamStrength += (bestSlip - this.slipstreamStrength) * Math.min(1, clampedDt * 5.5);
+    if (this.slipstreamStrength > 0.08 && player.grounded && !this.finished) {
+      player.forwardSpeed = Math.min(114, player.forwardSpeed + this.slipstreamStrength * 5.8 * clampedDt);
+      player.nitro = Math.min(1, player.nitro + this.slipstreamStrength * 0.065 * clampedDt);
+    }
+
+    const standings = this.buildStandings(player);
+    // Clean Overtake Badge + SFX trigger when advancing race position!
+    if (!this.finished && this.raceTime > 1.2 && this.playerPosition < this.prevPlayerPosition && this.overtakeCooldown <= 0) {
+      this.overtakeCooldown = 1.6;
+      const pIdx = standings.findIndex((e) => e.isPlayer);
+      const passed = (pIdx >= 0 && pIdx + 1 < standings.length) ? standings[pIdx + 1].name : 'RIVAL';
+      if (this.cb.onOvertake) {
+        this.cb.onOvertake(this.playerPosition, passed);
+      }
+    }
+    this.prevPlayerPosition = this.playerPosition;
   }
 }
 

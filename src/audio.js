@@ -408,6 +408,63 @@ export class RacingAudioEngine {
     });
   }
 
+  triggerCountdownBeep(isGo = false) {
+    if (!this.started || !this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const freqs = isGo ? [523.25, 1046.5] : [523.25];
+    const dur = isGo ? 0.34 : 0.14;
+    freqs.forEach((f) => {
+      const osc = ctx.createOscillator();
+      osc.type = isGo ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(f, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(isGo ? 0.16 : 0.12, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      osc.connect(g).connect(this.dryBus);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    });
+  }
+
+  triggerOvertake() {
+    if (!this.started || !this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    // Fast aero whoosh
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(750, now);
+      bp.frequency.exponentialRampToValueAtTime(2800, now + 0.18);
+      bp.Q.value = 2.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      src.connect(bp).connect(g).connect(this.dryBus);
+      src.start(now);
+      src.stop(now + 0.24);
+    }
+    // Crisp metallic double chime
+    [740, 1108.7].forEach((freq, i) => {
+      const t0 = now + i * 0.06;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0008, t0);
+      g.gain.linearRampToValueAtTime(0.07, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.22);
+      osc.connect(g).connect(this.dryBus);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
+  }
+
   update(dt, state) {
     if (!this.started || !this.ctx) return;
     const now = this.ctx.currentTime;
@@ -486,24 +543,30 @@ export class RacingAudioEngine {
     this.nitroFilter.frequency.setTargetAtTime(520 + speedFactor * 600, now, 0.05);
     this.nitroGain.gain.setTargetAtTime(state.paused || !state.nitroActive ? 0.0001 : 0.22, now, 0.04);
 
-    // Doppler Police Siren
-    if (state.policeActive && state.nearestCopDist < 180 && !state.paused) {
-      const dist = Math.max(8, state.nearestCopDist);
-      const atten = Math.max(0, 1 - dist / 180);
-      const sirenVol = atten * atten * 0.14;
-      // Doppler ratio: approaching raises pitch, receding lowers pitch
+    // Doppler Police Siren + Dynamic Heat Tension Escalation (Wail -> Yelp -> Phaser when boxed in!)
+    if (state.policeActive && state.nearestCopDist < 195 && !state.paused) {
+      const dist = Math.max(6, state.nearestCopDist);
+      const atten = Math.max(0, 1 - dist / 195);
+      const heatLvl = state.wantedLevel || 1;
+      const tensionBoost = 1.0 + (heatLvl - 1) * 0.10 + (state.bustProgress || 0) * 0.55;
+      const sirenVol = Math.min(0.24, atten * atten * 0.16 * tensionBoost);
+
       const relVel = Math.max(-65, Math.min(65, state.nearestCopApproachSpeed || 0));
-      const doppler = 343 / (343 - relVel * 0.75);
+      const doppler = 343 / (343 - relVel * 0.78);
 
-      this.sirenPhase += dt * (dist < 55 ? 3.2 : 1.55); // Faster yelp when close
+      // Escalate siren cadence from slow wail -> fast yelp -> urgent phaser when close or high heat!
+      const cadence = (dist < 30 || (state.bustProgress || 0) > 0.15)
+        ? 5.8
+        : (dist < 62 || heatLvl >= 3 ? 3.4 : 1.65);
+      this.sirenPhase += dt * cadence;
       const sweep = 0.5 + 0.5 * Math.sin(this.sirenPhase * Math.PI * 2);
-      const freq1 = (680 + sweep * 640) * doppler;
-      const freq2 = (700 + sweep * 650) * doppler * 1.005;
+      const freq1 = (670 + sweep * (660 + heatLvl * 28)) * doppler;
+      const freq2 = (698 + sweep * (680 + heatLvl * 30)) * doppler * 1.008;
 
-      this.sirenOsc1.frequency.setTargetAtTime(freq1, now, 0.02);
-      this.sirenOsc2.frequency.setTargetAtTime(freq2, now, 0.02);
-      this.sirenFilter.frequency.setTargetAtTime(freq1 * 1.2, now, 0.03);
-      this.sirenGain.gain.setTargetAtTime(sirenVol, now, 0.05);
+      this.sirenOsc1.frequency.setTargetAtTime(freq1, now, 0.018);
+      this.sirenOsc2.frequency.setTargetAtTime(freq2, now, 0.018);
+      this.sirenFilter.frequency.setTargetAtTime(freq1 * (1.2 + (state.bustProgress || 0) * 0.45), now, 0.025);
+      this.sirenGain.gain.setTargetAtTime(sirenVol, now, 0.04);
     } else {
       this.sirenGain.gain.setTargetAtTime(0.0001, now, 0.08);
     }

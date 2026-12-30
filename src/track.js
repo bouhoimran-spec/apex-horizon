@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 // Procedural PBR Canvas Textures for wet mirror-puddle asphalt, curbs, ramps, and signs
-function createWetAsphaltTextures() {
+function createWetAsphaltTextures(maxAniso = 16) {
   const size = 1024;
 
   // 1. Albedo Canvas
@@ -11,7 +11,7 @@ function createWetAsphaltTextures() {
   const ctx = albedoCanvas.getContext('2d');
 
   // Deep wet dark-charcoal tarmac base
-  ctx.fillStyle = '#13161c';
+  ctx.fillStyle = '#12151b';
   ctx.fillRect(0, 0, size, size);
 
   // Crisp fine-grain asphalt aggregate noise
@@ -23,10 +23,10 @@ function createWetAsphaltTextures() {
     return aSeed / 4294967296;
   };
   for (let i = 0; i < d.length; i += 4) {
-    const n = (aRand() - 0.5) * 16;
-    d[i] = Math.max(8, Math.min(255, d[i] + n));
-    d[i + 1] = Math.max(10, Math.min(255, d[i + 1] + n));
-    d[i + 2] = Math.max(12, Math.min(255, d[i + 2] + n));
+    const n = (aRand() - 0.5) * 18;
+    d[i] = Math.max(7, Math.min(255, d[i] + n));
+    d[i + 1] = Math.max(9, Math.min(255, d[i + 1] + n));
+    d[i + 2] = Math.max(11, Math.min(255, d[i + 2] + n));
   }
   ctx.putImageData(img, 0, 0);
 
@@ -34,28 +34,33 @@ function createWetAsphaltTextures() {
   const lanes = [0.16, 0.36, 0.64, 0.84];
   for (const lx of lanes) {
     const grad = ctx.createLinearGradient(size * (lx - 0.08), 0, size * (lx + 0.08), 0);
-    grad.addColorStop(0, 'rgba(8,10,14,0)');
-    grad.addColorStop(0.5, 'rgba(8,10,14,0.34)');
-    grad.addColorStop(1, 'rgba(8,10,14,0)');
+    grad.addColorStop(0, 'rgba(7,9,13,0)');
+    grad.addColorStop(0.5, 'rgba(7,9,13,0.36)');
+    grad.addColorStop(1, 'rgba(7,9,13,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(size * (lx - 0.08), 0, size * 0.16, size);
   }
 
-  // Crisp outer white boundary lines
-  ctx.fillStyle = 'rgba(235, 240, 248, 0.9)';
-  ctx.fillRect(size * 0.032, 0, size * 0.014, size);
-  ctx.fillRect(size * 0.954, 0, size * 0.014, size);
+  // Razor-sharp outer white boundary lines (with subtle dark contrast edge)
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.fillRect(size * 0.029, 0, size * 0.020, size);
+  ctx.fillRect(size * 0.951, 0, size * 0.020, size);
+  ctx.fillStyle = 'rgba(248, 251, 255, 0.96)';
+  ctx.fillRect(size * 0.032, 0, size * 0.015, size);
+  ctx.fillRect(size * 0.953, 0, size * 0.015, size);
 
-  // Crisp double warm-gold centerline
-  ctx.fillStyle = 'rgba(232, 184, 74, 0.92)';
-  ctx.fillRect(size * 0.487, 0, size * 0.009, size);
-  ctx.fillRect(size * 0.504, 0, size * 0.009, size);
+  // Razor-sharp double warm-gold centerline with crisp contrast backing
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fillRect(size * 0.483, 0, size * 0.034, size);
+  ctx.fillStyle = 'rgba(248, 200, 84, 0.97)';
+  ctx.fillRect(size * 0.486, 0, size * 0.010, size);
+  ctx.fillRect(size * 0.504, 0, size * 0.010, size);
 
-  // Crisp dashed white lane dividers (left and right of center)
-  ctx.fillStyle = 'rgba(230, 236, 245, 0.82)';
-  for (let y = 32; y < size; y += 256) {
-    ctx.fillRect(size * 0.258, y, size * 0.01, 128);
-    ctx.fillRect(size * 0.732, y, size * 0.01, 128);
+  // Crisp high-definition dashed white lane dividers
+  ctx.fillStyle = 'rgba(242, 246, 255, 0.92)';
+  for (let y = 28; y < size; y += 256) {
+    ctx.fillRect(size * 0.257, y, size * 0.011, 132);
+    ctx.fillRect(size * 0.732, y, size * 0.011, 132);
   }
 
   // 2. Roughness Canvas (Mirror-like wet puddles = dark pixels, damp asphalt = lighter)
@@ -140,7 +145,7 @@ function createWetAsphaltTextures() {
   normalCanvas.height = nSize;
   const nctx = normalCanvas.getContext('2d');
   const nimg = nctx.createImageData(nSize, nSize);
-  const strength = 0.65;
+  const strength = 0.68;
   for (let y = 0; y < nSize; y++) {
     const ym = (y - 1 + nSize) % nSize;
     const yp = (y + 1) % nSize;
@@ -163,32 +168,39 @@ function createWetAsphaltTextures() {
   albedo.colorSpace = THREE.SRGBColorSpace;
   albedo.wrapS = THREE.RepeatWrapping;
   albedo.wrapT = THREE.RepeatWrapping;
-  albedo.anisotropy = 8;
+  albedo.anisotropy = maxAniso;
 
   const roughness = new THREE.CanvasTexture(roughCanvas);
   roughness.wrapS = THREE.RepeatWrapping;
   roughness.wrapT = THREE.RepeatWrapping;
-  roughness.anisotropy = 8;
+  roughness.anisotropy = maxAniso;
 
   const normal = new THREE.CanvasTexture(normalCanvas);
   normal.wrapS = THREE.RepeatWrapping;
   normal.wrapT = THREE.RepeatWrapping;
-  normal.anisotropy = 4;
+  normal.anisotropy = maxAniso;
 
   return { albedo, roughness, normal };
 }
 
-function createCurbTexture() {
+function createCurbTexture(maxAniso = 16) {
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 256;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#d92626';
+  ctx.fillStyle = '#e02424';
   ctx.fillRect(0, 0, 128, 128);
-  ctx.fillStyle = '#f2f4f8';
+  ctx.fillStyle = '#f6f8fc';
   ctx.fillRect(0, 128, 128, 128);
-  // Subtle rumble ridges
-  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  // Crisp beveled edge shading & rumble grooves
+  const bevel = ctx.createLinearGradient(0, 0, 128, 0);
+  bevel.addColorStop(0, 'rgba(0,0,0,0.34)');
+  bevel.addColorStop(0.16, 'rgba(255,255,255,0.14)');
+  bevel.addColorStop(0.84, 'rgba(255,255,255,0.06)');
+  bevel.addColorStop(1, 'rgba(0,0,0,0.28)');
+  ctx.fillStyle = bevel;
+  ctx.fillRect(0, 0, 128, 256);
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
   for (let y = 0; y < 256; y += 16) {
     ctx.fillRect(0, y, 128, 3);
   }
@@ -196,7 +208,7 @@ function createCurbTexture() {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
+  tex.anisotropy = maxAniso;
   return tex;
 }
 
@@ -269,8 +281,9 @@ function createStartFinishTexture() {
 }
 
 export class CoastalTrack {
-  constructor(scene) {
+  constructor(scene, maxAniso = 16) {
     this.scene = scene;
+    this.maxAniso = maxAniso;
     this.group = new THREE.Group();
     scene.add(this.group);
 
@@ -680,7 +693,7 @@ export class CoastalTrack {
     const N = this.samplesCount;
     const hw = this.halfWidth;
     const cw = this.curbWidth;
-    const textures = createWetAsphaltTextures();
+    const textures = createWetAsphaltTextures(this.maxAniso);
 
     // 1. Main wet asphalt ribbon
     const roadPositions = [];
@@ -715,10 +728,10 @@ export class CoastalTrack {
       map: textures.albedo,
       roughnessMap: textures.roughness,
       normalMap: textures.normal,
-      normalScale: new THREE.Vector2(0.16, 0.16),
+      normalScale: new THREE.Vector2(0.18, 0.18),
       roughness: 0.72,
       metalness: 0.12,
-      envMapIntensity: 0.58,
+      envMapIntensity: 0.65,
     });
 
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMaterial);
@@ -727,11 +740,11 @@ export class CoastalTrack {
     this.group.add(roadMesh);
 
     // 2. Beveled 3D Red-and-White Racing Curbs (both sides) + Roadbed concrete apron/skirt underneath
-    const curbTex = createCurbTexture();
+    const curbTex = createCurbTexture(this.maxAniso);
     this.curbMaterial = new THREE.MeshStandardMaterial({
       map: curbTex,
-      roughness: 0.52,
-      metalness: 0.08,
+      roughness: 0.50,
+      metalness: 0.09,
       emissive: new THREE.Color(0x000000),
       emissiveIntensity: 0.0,
     });
@@ -815,9 +828,10 @@ export class CoastalTrack {
     const offset = this.halfWidth + this.curbWidth + 0.12;
 
     const railMat = new THREE.MeshStandardMaterial({
-      color: 0xaeb6c2,
-      roughness: 0.34,
-      metalness: 0.82,
+      color: 0xc2ccd8,
+      roughness: 0.22,
+      metalness: 0.92,
+      envMapIntensity: 1.85,
     });
 
     const postGeo = new THREE.BoxGeometry(0.14, 0.92, 0.14);
@@ -1444,6 +1458,7 @@ export class CoastalTrack {
     const poleMatrices = [];
     const armMatrices = [];
     const bulbMatrices = [];
+    const coneMatrices = [];
     const dummy = new THREE.Object3D();
 
     const offset = this.halfWidth + this.curbWidth + 1.05;
@@ -1473,12 +1488,19 @@ export class CoastalTrack {
         armMatrices.push(dummy.matrix.clone());
 
         // Glowing LED head
-        dummy.position.copy(base)
+        const bulbPos = base.clone()
           .add(new THREE.Vector3(0, 8.98, 0))
           .addScaledVector(f.right, -side * 2.25);
+        dummy.position.copy(bulbPos);
         dummy.quaternion.copy(q);
         dummy.updateMatrix();
         bulbMatrices.push(dummy.matrix.clone());
+
+        // Soft volumetric downward light cone anchored cleanly under each LED lamp head
+        dummy.position.copy(bulbPos).add(new THREE.Vector3(0, -4.35, 0));
+        dummy.quaternion.copy(q);
+        dummy.updateMatrix();
+        coneMatrices.push(dummy.matrix.clone());
       }
     }
 
@@ -1493,6 +1515,48 @@ export class CoastalTrack {
     const bInst = new THREE.InstancedMesh(bulbGeo, bulbMat, bulbMatrices.length);
     bulbMatrices.forEach((m, i) => bInst.setMatrixAt(i, m));
     this.group.add(bInst);
+
+    // Single batched InstancedMesh for soft volumetric streetlight cones (1 draw call for entire highway!)
+    this.lampConeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffd68c) },
+        uOpacity: { value: 0.14 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vNormV;
+        varying vec3 vViewDir;
+        void main() {
+          vUv = uv;
+          vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          vNormV = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision mediump float;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vNormV;
+        varying vec3 vViewDir;
+        void main() {
+          float vertical = pow(clamp(vUv.y, 0.0, 1.0), 1.85) * smoothstep(0.0, 0.12, 1.0 - vUv.y);
+          float edge = pow(abs(dot(normalize(vNormV), normalize(vViewDir))), 1.55);
+          gl_FragColor = vec4(uColor, vertical * edge * uOpacity);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const lampConeGeo = new THREE.CylinderGeometry(0.32, 3.65, 8.6, 12, 1, true);
+    this.lampConeInst = new THREE.InstancedMesh(lampConeGeo, this.lampConeMat, coneMatrices.length);
+    coneMatrices.forEach((m, i) => this.lampConeInst.setMatrixAt(i, m));
+    this.lampConeInst.frustumCulled = false;
+    this.group.add(this.lampConeInst);
 
     // Overhead Highway Gantry Signs aligned directly before Bridge & Hollow Tunnel portals
     const gantries = [
@@ -1597,7 +1661,7 @@ export class CoastalTrack {
     this.group.add(archGrp);
   }
 
-  // Dynamically modulates streetlamps, wet asphalt, snow dusting, and volcano magma curb veins
+  // Dynamically modulates streetlamps, soft volumetric light cones, wet asphalt, snow dusting & volcano magma curbs
   updateTimeOfDay(nightFactor, sunsetFactor, weatherMode = 'night', elapsed = 0) {
     const isVolcano = weatherMode === 'volcano';
     const isSnow = weatherMode === 'snow';
@@ -1606,6 +1670,21 @@ export class CoastalTrack {
     const lampGlow = 0.25 + nightFactor * 3.1 + sunsetFactor * 1.4 + (isRain ? 0.55 : 0);
     for (const mat of this.emissiveFixtures) {
       mat.emissiveIntensity = lampGlow;
+    }
+
+    if (this.lampConeMat && this.lampConeInst) {
+      const coneVis = Math.max(0, nightFactor * 0.13 + sunsetFactor * 0.06) * (isRain ? 1.42 : (isSnow ? 1.32 : (isVolcano ? 1.22 : 1.0)));
+      this.lampConeInst.visible = coneVis > 0.008;
+      this.lampConeMat.uniforms.uOpacity.value = coneVis;
+      if (isVolcano) {
+        this.lampConeMat.uniforms.uColor.value.setHex(0xff9642);
+      } else if (isSnow) {
+        this.lampConeMat.uniforms.uColor.value.setHex(0xd6ecff);
+      } else if (isRain) {
+        this.lampConeMat.uniforms.uColor.value.setHex(0xffe0a8);
+      } else {
+        this.lampConeMat.uniforms.uColor.value.setHex(0xffd68c);
+      }
     }
 
     if (this.roadMaterial) {

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 // 1. High-Res Procedural Glass Curtain-Wall Skyscraper Textures
 // Returns { dayTex, nightTex, roughTex, metalTex } with structural mullions, recessed reflective glass,
 // varied warm/cool interior offices & apartments (no repetitive flat yellow blocks), and lit storefronts.
-function createBuildingTextures(variant = 0) {
+function createBuildingTextures(variant = 0, maxAniso = 16) {
   const w = 512;
   const h = 1024;
 
@@ -163,7 +163,7 @@ function createBuildingTextures(variant = 0) {
     if (isSRGB) tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 4;
+    tex.anisotropy = maxAniso;
     return tex;
   };
 
@@ -176,7 +176,7 @@ function createBuildingTextures(variant = 0) {
 }
 
 // 2. High-Res Procedural Palm Bark Textures (albedoMap + normalMap + roughnessMap)
-function createPalmBarkTextures() {
+function createPalmBarkTextures(maxAniso = 16) {
   const w = 256;
   const h = 512;
   const aCan = document.createElement('canvas');
@@ -247,18 +247,21 @@ function createPalmBarkTextures() {
   const albedo = new THREE.CanvasTexture(aCan);
   albedo.colorSpace = THREE.SRGBColorSpace;
   albedo.wrapS = albedo.wrapT = THREE.RepeatWrapping;
+  albedo.anisotropy = maxAniso;
 
   const normal = new THREE.CanvasTexture(nCan);
   normal.wrapS = normal.wrapT = THREE.RepeatWrapping;
+  normal.anisotropy = maxAniso;
 
   const roughness = new THREE.CanvasTexture(rCan);
   roughness.wrapS = roughness.wrapT = THREE.RepeatWrapping;
+  roughness.anisotropy = maxAniso;
 
   return { albedo, normal, roughness };
 }
 
 // 3. High-Res Procedural Feathered Palm Frond Alpha-Cutout Texture (256x512)
-function createPalmFrondTexture() {
+function createPalmFrondTexture(maxAniso = 16) {
   const w = 256;
   const h = 512;
   const c = document.createElement('canvas');
@@ -269,9 +272,9 @@ function createPalmFrondTexture() {
 
   // Central woody rachis / midrib stem tapering from base (y=h) to tip (y=0)
   const stemGrad = ctx.createLinearGradient(0, h, 0, 0);
-  stemGrad.addColorStop(0, '#5a6b32');
-  stemGrad.addColorStop(0.5, '#3b6d34');
-  stemGrad.addColorStop(1, '#2d5c2b');
+  stemGrad.addColorStop(0, '#6c7c3a');
+  stemGrad.addColorStop(0.5, '#4c843c');
+  stemGrad.addColorStop(1, '#3b7430');
   ctx.strokeStyle = stemGrad;
   ctx.lineWidth = 7;
   ctx.lineCap = 'round';
@@ -280,16 +283,15 @@ function createPalmFrondTexture() {
   ctx.lineTo(w * 0.5, 16);
   ctx.stroke();
 
-  // 28 pairs of arched feathered palm leaflets radiating along the rachis
+  // 28 pairs of high-contrast arched feathered palm leaflets radiating along the rachis
   const pairs = 28;
   for (let i = 0; i < pairs; i++) {
     const t = i / (pairs - 1); // 0 = base, 1 = tip
     const y = h - 28 - t * (h - 46);
-    // Natural teardrop frond silhouette envelope
     const env = Math.sin(Math.pow(t, 0.72) * Math.PI);
     const len = 18 + env * 108;
     const sweepUp = 26 + (1 - t) * 28;
-    const leafletW = 4.2 + env * 4.5;
+    const leafletW = 4.4 + env * 4.7;
 
     for (const side of [-1, 1]) {
       const tipX = w * 0.5 + side * len;
@@ -297,16 +299,16 @@ function createPalmFrondTexture() {
       const ctrlX = w * 0.5 + side * (len * 0.56);
       const ctrlY = y - sweepUp * 0.72;
 
-      // Subtle color variation per leaflet for photorealistic canopy depth
-      const gShift = ((i * 19 + (side > 0 ? 7 : 0)) % 24) - 12;
-      const rCol = Math.max(12, Math.min(85, 28 + Math.round(t * 16) + gShift * 0.3));
-      const gCol = Math.max(48, Math.min(155, 92 + Math.round(env * 28) + gShift));
-      const bCol = Math.max(16, Math.min(68, 34 + Math.round(t * 10)));
+      // Rich emerald-to-sunlit-chartreuse depth contrast per leaflet
+      const gShift = ((i * 19 + (side > 0 ? 7 : 0)) % 28) - 14;
+      const rCol = Math.max(12, Math.min(98, 30 + Math.round(t * 22) + gShift * 0.35));
+      const gCol = Math.max(54, Math.min(182, 108 + Math.round(env * 38) + gShift));
+      const bCol = Math.max(14, Math.min(68, 32 + Math.round(t * 10)));
 
       const lfGrad = ctx.createLinearGradient(w * 0.5, y, tipX, tipY);
-      lfGrad.addColorStop(0, `rgb(${Math.round(rCol * 0.8)},${Math.round(gCol * 0.85)},${Math.round(bCol * 0.8)})`);
-      lfGrad.addColorStop(0.6, `rgb(${Math.round(rCol)},${Math.round(gCol)},${Math.round(bCol)})`);
-      lfGrad.addColorStop(1, `rgb(${Math.round(rCol * 1.15)},${Math.round(gCol * 1.12)},${Math.round(bCol * 0.9)})`);
+      lfGrad.addColorStop(0, `rgb(${Math.round(rCol * 0.58)},${Math.round(gCol * 0.65)},${Math.round(bCol * 0.62)})`);
+      lfGrad.addColorStop(0.55, `rgb(${Math.round(rCol)},${Math.round(gCol)},${Math.round(bCol)})`);
+      lfGrad.addColorStop(1, `rgb(${Math.round(Math.min(255, rCol * 1.38))},${Math.round(Math.min(255, gCol * 1.24))},${Math.round(bCol * 0.92)})`);
 
       ctx.fillStyle = lfGrad;
       ctx.beginPath();
@@ -318,9 +320,17 @@ function createPalmFrondTexture() {
     }
   }
 
+  // Crisp sunlit midrib center highlight
+  ctx.strokeStyle = 'rgba(182, 224, 118, 0.42)';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.5, h - 10);
+  ctx.lineTo(w * 0.5, 22);
+  ctx.stroke();
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = maxAniso;
   return tex;
 }
 
@@ -910,9 +920,10 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 export class CoastalEnvironment {
-  constructor(scene, track) {
+  constructor(scene, track, maxAniso = 16) {
     this.scene = scene;
     this.track = track;
+    this.maxAniso = maxAniso;
     this.group = new THREE.Group();
     scene.add(this.group);
 
@@ -958,7 +969,7 @@ export class CoastalEnvironment {
     this.sunLight = new THREE.DirectionalLight(0x88b4ff, 0.82);
     this.sunLight.position.set(160, 180, -140);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 420;
     const d = 95;
@@ -1112,17 +1123,17 @@ export class CoastalEnvironment {
     // 4 architectural glass curtain-wall skyscraper materials (high-contrast PMREM glass reflections!)
     const buildingMats = [];
     for (let v = 0; v < 4; v++) {
-      const { dayTex, nightTex, roughTex, metalTex } = createBuildingTextures(v);
+      const { dayTex, nightTex, roughTex, metalTex } = createBuildingTextures(v, this.maxAniso);
       const mat = new THREE.MeshStandardMaterial({
         map: dayTex,
         emissiveMap: nightTex,
         emissive: new THREE.Color(0xffffff),
-        emissiveIntensity: 1.85,
+        emissiveIntensity: 1.92,
         roughnessMap: roughTex,
         metalnessMap: metalTex,
         roughness: 1.0, // modulated by roughTex (0.10 glass / 0.78 mullions)
         metalness: 1.0, // modulated by metalTex (0.88 glass / 0.22 mullions)
-        envMapIntensity: 1.75,
+        envMapIntensity: 2.35,
       });
       buildingMats.push(mat);
       this.buildingNightMaterials.push(mat);
@@ -1326,8 +1337,8 @@ export class CoastalEnvironment {
 
   _buildPalmsAndCoastalCliffs() {
     // Photorealistic Coastal Palms (InstancedMesh): curved multi-segment ringed bark trunks + 16 arched feathered fronds!
-    const barkTex = createPalmBarkTextures();
-    const frondTex = createPalmFrondTexture();
+    const barkTex = createPalmBarkTextures(this.maxAniso);
+    const frondTex = createPalmFrondTexture(this.maxAniso);
     const { geo: trunkGeo, crownOffset } = createCurvedPalmTrunkGeo();
     const frondGeo = createArchedFrondGeo();
 
@@ -1640,8 +1651,8 @@ export class CoastalEnvironment {
   setQualityPreset(preset) {
     const isMax = preset === 'ultra_max';
     const isLow = preset === 'lite';
-    // Crisp 1024 shadow map on mobile ULTRA MAX/ULTRA (4x faster fillrate than 2048/4096, silky 60 FPS!)
-    const shadowSize = (isMax || preset === 'ultra') ? 1024 : 512;
+    // Sweet-spot crisp 2048 PCFSoftShadowMap on ULTRA MAX, 1024 on ULTRA, 512 on HIGH/LITE
+    const shadowSize = isMax ? 2048 : (preset === 'ultra' ? 1024 : 512);
     if (this.sunLight && this.sunLight.shadow && this.sunLight.shadow.mapSize.x !== shadowSize) {
       this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
       if (this.sunLight.shadow.map) {

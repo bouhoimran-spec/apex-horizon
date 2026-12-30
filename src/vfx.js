@@ -454,10 +454,12 @@ export class RacingVFXSystem {
     this._initSprayPool();
     this._initSparkPool();
     this._initSkidMarks();
+    this._initSlipstreamPool();
     this.smokeEmitAccum = 0;
     this.sprayEmitAccum = 0;
     this.rivalSprayAccum = 0;
     this.skidEmitAccum = 0;
+    this.slipClock = 0;
   }
 
   _initSmokePool() {
@@ -562,6 +564,32 @@ export class RacingVFXSystem {
     this.skidCursor = 0;
   }
 
+  _initSlipstreamPool() {
+    const count = 18;
+    const geo = new THREE.BoxGeometry(0.032, 0.032, 3.4);
+    this.slipMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.72, 1.55, 2.2),
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.slipStreaks = [];
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(geo, this.slipMat);
+      m.visible = false;
+      this.group.add(m);
+      const side = i % 2 === 0 ? -1 : 1;
+      this.slipStreaks.push({
+        mesh: m,
+        lx: side * (0.45 + ((i * 37) % 100) / 100 * 1.15),
+        ly: 0.42 + ((i * 53) % 100) / 100 * 0.92,
+        phase: (i / count),
+        speed: 2.2 + ((i * 29) % 10) * 0.14,
+      });
+    }
+  }
+
   emitSmoke(worldPos, carVel, intensity = 1.0) {
     const p = this.smokeParticles[this.smokeCursor];
     this.smokeCursor = (this.smokeCursor + 1) % this.smokeParticles.length;
@@ -625,7 +653,7 @@ export class RacingVFXSystem {
     m.visible = true;
   }
 
-  update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night') {
+  update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night', slipstreamStrength = 0) {
     if (!this._v1) {
       this._v1 = new THREE.Vector3();
       this._v2 = new THREE.Vector3();
@@ -634,6 +662,29 @@ export class RacingVFXSystem {
     const v1 = this._v1;
     const v2 = this._v2;
     const v3 = this._v3;
+
+    // 0. Visible Slipstream Wind-Draft Ribbon Lines streaming past the player car when drafting a rival!
+    if (this.slipStreaks && this.slipMat) {
+      if (slipstreamStrength > 0.05) {
+        this.slipClock += dt;
+        this.slipMat.opacity = Math.min(0.55, slipstreamStrength * 0.55);
+        for (let i = 0; i < this.slipStreaks.length; i++) {
+          const st = this.slipStreaks[i];
+          const prog = (this.slipClock * st.speed + st.phase) % 1.0;
+          const lz = -13.5 + prog * 18.0; // flows from ahead of nose past rear wing
+          v1.set(st.lx, st.ly, lz).applyQuaternion(player.worldQuat).add(player.pos);
+          st.mesh.position.copy(v1);
+          st.mesh.quaternion.copy(player.worldQuat);
+          const archFade = Math.sin(prog * Math.PI);
+          st.mesh.scale.set(1.0, 1.0, 0.5 + archFade * 1.15);
+          st.mesh.visible = true;
+        }
+      } else {
+        for (let i = 0; i < this.slipStreaks.length; i++) {
+          this.slipStreaks[i].mesh.visible = false;
+        }
+      }
+    }
 
     // 1. Emit rear tire drift smoke & persistent dark skid marks
     if (player.grounded && player.driftSlip > 0.24 && player.speedKmh > 32) {

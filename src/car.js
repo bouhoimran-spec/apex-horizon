@@ -385,37 +385,37 @@ export class HyperSupercar {
 
     this.carbonTex = getCarbonTextures().map;
 
-    // Materials (clearcoat: 1.0, metalness: 0.9 for gleaming PMREM reflections)
+    // Materials (clearcoat: 1.0, clearcoatRoughness: 0.05, metalness: 0.92 for razor-crisp PMREM reflections)
     this.paintMaterial = new THREE.MeshPhysicalMaterial({
       color: 0xdba334,
-      metalness: 0.9,
-      roughness: 0.12,
+      metalness: 0.92,
+      roughness: 0.11,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      iridescence: 0.45,
-      iridescenceIOR: 1.38,
-      envMapIntensity: 2.25,
+      clearcoatRoughness: 0.05,
+      iridescence: 0.48,
+      iridescenceIOR: 1.40,
+      envMapIntensity: 2.35,
     });
 
     this.carbonMaterial = new THREE.MeshPhysicalMaterial({
       map: this.carbonTex,
       color: 0x565e6b,
-      roughness: 0.28,
-      metalness: 0.42,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.1,
-      envMapIntensity: 1.2,
+      roughness: 0.25,
+      metalness: 0.46,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.45,
     });
 
     this.glassMaterial = new THREE.MeshPhysicalMaterial({
-      color: 0x070d16,
-      metalness: 0.35,
+      color: 0x060c16,
+      metalness: 0.42,
       roughness: 0.03,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
+      clearcoatRoughness: 0.03,
       transparent: true,
       opacity: 0.88,
-      envMapIntensity: 2.6,
+      envMapIntensity: 2.85,
     });
 
     this.brakeDiscMaterial = new THREE.MeshStandardMaterial({
@@ -639,58 +639,136 @@ export class HyperSupercar {
   }
 
   _buildCarbonAeroAndSpoiler() {
-    // 1. Sleek Carbon-fiber Front Splitter + aero endplates hugging curved nose
-    const splitter = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.042, 0.38), this.carbonMaterial);
-    splitter.position.set(0, 0.17, -2.09);
+    // 1. Sleek Carbon-fiber Front Splitter + swept aero canards hugging curved nose
+    const splitter = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.036, 0.36), this.carbonMaterial);
+    splitter.position.set(0, 0.165, -2.08);
     this.chassis.add(splitter);
 
+    const canardShape = new THREE.Shape();
+    canardShape.moveTo(-0.16, -0.04);
+    canardShape.lineTo(0.14, -0.04);
+    canardShape.quadraticCurveTo(0.16, 0.08, 0.04, 0.11);
+    canardShape.lineTo(-0.14, 0.05);
+    canardShape.closePath();
+    const canardGeo = new THREE.ExtrudeGeometry(canardShape, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 2 });
+    canardGeo.rotateY(Math.PI * 0.5);
     for (const side of [-1, 1]) {
-      const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.32), this.carbonMaterial);
-      endplate.position.set(side * 0.95, 0.23, -2.02);
+      const endplate = new THREE.Mesh(canardGeo, this.carbonMaterial);
+      endplate.position.set(side * 0.93, 0.20, -2.02);
       this.chassis.add(endplate);
     }
 
-    // 2. Carbon-fiber Side Skirts + rear aero strake
+    // 2. Sculpted Carbon-fiber Side Skirts + swept rear aero vortex strake
     for (const side of [-1, 1]) {
-      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.055, 2.15), this.carbonMaterial);
+      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.046, 2.12), this.carbonMaterial);
       skirt.position.set(side * 0.94, 0.17, 0.02);
       this.chassis.add(skirt);
 
-      const rearFin = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.19, 0.24), this.carbonMaterial);
-      rearFin.position.set(side * 1.01, 0.25, 0.94);
+      const rearFin = new THREE.Mesh(canardGeo, this.carbonMaterial);
+      rearFin.position.set(side * 0.99, 0.23, 0.94);
       this.chassis.add(rearFin);
     }
 
-    // 3. Multi-Fin Carbon-Fiber Rear Diffuser
-    const diffBase = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.22, 0.38), this.carbonMaterial);
-    diffBase.position.set(0, 0.24, 2.12);
-    diffBase.rotation.x = -0.18;
-    this.chassis.add(diffBase);
+    // 3. Sculpted Lofted Venturi Rear Diffuser + Swept Aero Strake Fins + Recessed Rear Grille (zero boxy slab!)
+    const diffSections = [
+      { z: 1.88, hw: 0.88, yBot: 0.16, yTop: 0.34, shoulder: 0.4, topPow: 2.2, botPow: 2.2, tumble: 0.90 },
+      { z: 2.08, hw: 0.84, yBot: 0.19, yTop: 0.40, shoulder: 0.45, topPow: 2.2, botPow: 2.1, tumble: 0.88 },
+      { z: 2.25, hw: 0.76, yBot: 0.23, yTop: 0.44, shoulder: 0.5, topPow: 2.1, botPow: 2.0, tumble: 0.86 },
+    ];
+    const diffLoft = new THREE.Mesh(createLoftedBodyGeometry(diffSections, 3, 22), this.carbonMaterial);
+    this.chassis.add(diffLoft);
 
-    for (const fx of [-0.66, -0.40, -0.14, 0.14, 0.40, 0.66]) {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.22, 0.44), this.carbonMaterial);
-      fin.position.set(fx, 0.21, 2.16);
+    // Swept beveled diffuser strake fins
+    const finShape = new THREE.Shape();
+    finShape.moveTo(0.0, 0.0);
+    finShape.lineTo(0.38, 0.04);
+    finShape.quadraticCurveTo(0.42, 0.14, 0.34, 0.21);
+    finShape.lineTo(0.02, 0.16);
+    finShape.closePath();
+    const finGeo = new THREE.ExtrudeGeometry(finShape, {
+      depth: 0.022,
+      bevelEnabled: true,
+      bevelThickness: 0.005,
+      bevelSize: 0.005,
+      bevelSegments: 2,
+    });
+    finGeo.rotateY(-Math.PI * 0.5);
+    for (const fx of [-0.56, -0.32, 0.32, 0.56]) {
+      const fin = new THREE.Mesh(finGeo, this.carbonMaterial);
+      fin.position.set(fx, 0.15, 1.92);
       this.chassis.add(fin);
     }
 
-    // 4. Active Rear Spoiler (swan-neck pylons + contoured carbon airfoil + endplates)
+    // Recessed dark rear honeycomb fascia panel framing light bar & exhaust bezel
+    const grilleMat = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.65, metalness: 0.35 });
+    const rearGrille = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.22, 0.05), grilleMat);
+    rearGrille.position.set(0, 0.49, 2.23);
+    this.chassis.add(rearGrille);
+
+    // 4. Sculpted Active Rear Spoiler (cambered NACA airfoil + arched swan-neck pylons + teardrop endplates)
     this.spoilerBaseY = 0.84;
     this.spoilerGroup = new THREE.Group();
     this.spoilerGroup.position.set(0, this.spoilerBaseY, 1.98);
 
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(1.90, 0.048, 0.32), this.carbonMaterial);
-    wing.position.set(0, 0.16, 0.06);
+    // Cambered curved airfoil profile extruded cleanly across width
+    const foilShape = new THREE.Shape();
+    foilShape.moveTo(-0.17, 0.01);
+    foilShape.quadraticCurveTo(-0.04, 0.052, 0.16, 0.036); // upturned Gurney trailing lip
+    foilShape.lineTo(0.17, 0.016);
+    foilShape.quadraticCurveTo(-0.02, 0.012, -0.17, -0.01);
+    foilShape.closePath();
+    const wingGeo = new THREE.ExtrudeGeometry(foilShape, {
+      depth: 1.84,
+      bevelEnabled: true,
+      bevelThickness: 0.012,
+      bevelSize: 0.008,
+      bevelSegments: 2,
+    });
+    wingGeo.rotateY(Math.PI * 0.5);
+    wingGeo.translate(-0.92, 0.15, 0.07);
+    const wing = new THREE.Mesh(wingGeo, this.carbonMaterial);
     wing.castShadow = true;
     this.spoilerGroup.add(wing);
 
+    // Curved swan-neck pylons
+    const pylonShape = new THREE.Shape();
+    pylonShape.moveTo(-0.05, -0.04);
+    pylonShape.lineTo(0.05, -0.04);
+    pylonShape.quadraticCurveTo(0.09, 0.12, 0.01, 0.22);
+    pylonShape.lineTo(-0.08, 0.20);
+    pylonShape.quadraticCurveTo(-0.02, 0.11, -0.05, -0.04);
+    const pylonGeo = new THREE.ExtrudeGeometry(pylonShape, {
+      depth: 0.028,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.006,
+      bevelSegments: 2,
+    });
+    pylonGeo.rotateY(Math.PI * 0.5);
+
+    // Swept aerodynamic teardrop endplates (replaces boxy slabs!)
+    const tipShape = new THREE.Shape();
+    tipShape.moveTo(-0.20, -0.05);
+    tipShape.quadraticCurveTo(-0.22, 0.07, -0.04, 0.10);
+    tipShape.lineTo(0.20, 0.08);
+    tipShape.quadraticCurveTo(0.24, 0.0, 0.16, -0.07);
+    tipShape.quadraticCurveTo(0.0, -0.09, -0.20, -0.05);
+    const tipGeo = new THREE.ExtrudeGeometry(tipShape, {
+      depth: 0.024,
+      bevelEnabled: true,
+      bevelThickness: 0.007,
+      bevelSize: 0.007,
+      bevelSegments: 2,
+    });
+    tipGeo.rotateY(Math.PI * 0.5);
+
     for (const side of [-1, 1]) {
-      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.24, 0.13), this.carbonMaterial);
-      pylon.position.set(side * 0.46, 0.06, 0.02);
-      pylon.rotation.x = -0.22;
+      const pylon = new THREE.Mesh(pylonGeo, this.carbonMaterial);
+      pylon.position.set(side * 0.44 - 0.014, 0.0, 0.02);
       this.spoilerGroup.add(pylon);
 
-      const wingTip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.17, 0.38), this.paintMaterial);
-      wingTip.position.set(side * 0.96, 0.16, 0.06);
+      const wingTip = new THREE.Mesh(tipGeo, this.paintMaterial);
+      wingTip.position.set(side * 0.935 - 0.012, 0.16, 0.07);
       this.spoilerGroup.add(wingTip);
     }
 
@@ -700,13 +778,13 @@ export class HyperSupercar {
   _buildLightsAndExhausts() {
     // 1. Sleek Glowing LED Matrix Headlights
     for (const side of [-1, 1]) {
-      const drl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.04, 0.16), this.headlightMat);
+      const drl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.038, 0.15), this.headlightMat);
       drl.position.set(side * 0.64, 0.50, -2.06);
       drl.rotation.y = side * -0.34;
       drl.rotation.z = side * 0.14;
       this.chassis.add(drl);
 
-      const proj = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.075, 0.08), this.headlightMat);
+      const proj = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 0.08), this.headlightMat);
       proj.position.set(side * 0.68, 0.44, -2.10);
       proj.rotation.y = side * -0.24;
       this.chassis.add(proj);
@@ -715,7 +793,7 @@ export class HyperSupercar {
     // Real Forward Headlight SpotLight + Target (player car only for constant light count & 60 FPS)
     this.headlightSpot = null;
     if (!this.isAI) {
-      this.headlightSpot = new THREE.SpotLight(0xeef6ff, 0, 120, Math.PI * 0.28, 0.65, 1.3);
+      this.headlightSpot = new THREE.SpotLight(0xeef6ff, 0, 125, Math.PI * 0.28, 0.65, 1.28);
       this.headlightSpot.position.set(0, 0.64, -2.15);
       this.headlightTarget = new THREE.Object3D();
       this.headlightTarget.position.set(0, 0.0, -34);
@@ -723,7 +801,7 @@ export class HyperSupercar {
       this.headlightSpot.target = this.headlightTarget;
     }
 
-    // Soft Ground-Projected Headlight Pool Decal (clean, zero ugly polygonal cones!)
+    // Soft Ground-Projected Headlight Pool Decal
     const poolMat = new THREE.MeshBasicMaterial({
       map: getGlowTexture(),
       color: 0xd8ecff,
@@ -735,48 +813,139 @@ export class HyperSupercar {
       polygonOffsetFactor: -5,
     });
     this.headlightBeamMat = poolMat;
-    const poolGeo = new THREE.PlaneGeometry(7.5, 18.0);
+    const poolGeo = new THREE.PlaneGeometry(7.8, 19.0);
     poolGeo.rotateX(-Math.PI * 0.5);
     const poolMesh = new THREE.Mesh(poolGeo, poolMat);
-    poolMesh.position.set(0, 0.06, -11.8);
+    poolMesh.position.set(0, 0.06, -12.0);
     poolMesh.renderOrder = 4;
     this.root.add(poolMesh);
 
-    // 2. Wrap-Around LED Taillight Bar + Corner Blades
-    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.06, 0.08), this.taillightMat);
-    tailBar.position.set(0, 0.60, 2.25);
+    // Soft Volumetric Dual Headlight Cones (smooth Fresnel + axial fade shader, zero hard polygon edges!)
+    this.headlightConeMat = null;
+    if (!this.isAI) {
+      this.headlightConeMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(0xdcf0ff) },
+          uOpacity: { value: 0.0 },
+        },
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          varying vec3 vNormV;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vNormV = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mvPos.xyz);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          precision mediump float;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec2 vUv;
+          varying vec3 vNormV;
+          varying vec3 vViewDir;
+          void main() {
+            float axial = pow(clamp(vUv.y, 0.0, 1.0), 1.65) * smoothstep(0.0, 0.14, 1.0 - vUv.y);
+            float edge = pow(abs(dot(normalize(vNormV), normalize(vViewDir))), 1.75);
+            gl_FragColor = vec4(uColor, axial * edge * uOpacity);
+          }
+        `,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const coneGeo = new THREE.CylinderGeometry(0.14, 1.65, 11.5, 16, 1, true);
+      coneGeo.rotateX(Math.PI * 0.5);
+      coneGeo.translate(0, 0, -5.75);
+      for (const side of [-1, 1]) {
+        const cone = new THREE.Mesh(coneGeo, this.headlightConeMat);
+        cone.position.set(side * 0.68, 0.48, -2.14);
+        cone.rotation.x = -0.055;
+        cone.rotation.y = side * -0.04;
+        cone.renderOrder = 5;
+        this.chassis.add(cone);
+      }
+    }
+
+    // 2. Crisp Sculpted Wrap-Around LED Taillight Light-Bar + Twin Lower Razor Blades + Soft Glow Halo
+    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.048, 0.07), this.taillightMat);
+    tailBar.position.set(0, 0.61, 2.255);
     this.chassis.add(tailBar);
 
     for (const side of [-1, 1]) {
-      const sideBlade = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.34), this.taillightMat);
-      sideBlade.position.set(side * 0.84, 0.60, 2.11);
-      this.chassis.add(sideBlade);
+      const cornerWrap = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.068, 0.34), this.taillightMat);
+      cornerWrap.position.set(side * 0.83, 0.61, 2.11);
+      this.chassis.add(cornerWrap);
+
+      const lowerBlade = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.028, 0.06), this.taillightMat);
+      lowerBlade.position.set(side * 0.58, 0.535, 2.255);
+      lowerBlade.rotation.z = side * 0.08;
+      this.chassis.add(lowerBlade);
     }
 
-    // 3. Twin Center Titanium Exhaust Pipes + Animated Blue/Orange N2O Afterburner Flames & Backfire Pops
+    // Subtle additive light-bar bloom halo strip (clean horizontal crimson glow without center hotspot)
+    this.tailHaloMat = new THREE.MeshBasicMaterial({
+      map: getGlowTexture(),
+      color: 0xcc0a16,
+      transparent: true,
+      opacity: 0.18,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const tailHalo = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.24), this.tailHaloMat);
+    tailHalo.position.set(0, 0.60, 2.30);
+    this.chassis.add(tailHalo);
+
+    // 3. Sculpted Recessed Burnt-Titanium Twin Exhaust Housing + Blue/Violet N2O Afterburner Cones
     const titaniumMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa4b4,
-      metalness: 0.94,
-      roughness: 0.2,
+      color: 0xaab6c8,
+      metalness: 0.96,
+      roughness: 0.16,
+      envMapIntensity: 1.8,
     });
-    const innerPipeMat = new THREE.MeshStandardMaterial({
-      color: 0x1a1210,
-      emissive: 0xff5511,
-      emissiveIntensity: 0.35,
+    const heatBluedMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4e7c,
+      metalness: 0.92,
+      roughness: 0.22,
+      emissive: 0x331855,
+      emissiveIntensity: 0.45,
     });
+
+    // Sleek sculpted trapezoidal carbon exhaust surround bezel
+    const bezelShape = new THREE.Shape();
+    bezelShape.moveTo(-0.40, -0.10);
+    bezelShape.lineTo(0.40, -0.10);
+    bezelShape.quadraticCurveTo(0.46, 0.0, 0.36, 0.11);
+    bezelShape.lineTo(-0.36, 0.11);
+    bezelShape.quadraticCurveTo(-0.46, 0.0, -0.40, -0.10);
+    const bezelGeo = new THREE.ExtrudeGeometry(bezelShape, {
+      depth: 0.10,
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.015,
+      bevelSegments: 2,
+    });
+    const exhaustBezel = new THREE.Mesh(bezelGeo, this.carbonMaterial);
+    exhaustBezel.position.set(0, 0.34, 2.15);
+    this.chassis.add(exhaustBezel);
 
     this.flameCones = [];
     this.flameCoreCones = [];
 
+    // Dynamic Blue/Violet N2O Outer Plasma Sheath + White-Cyan Supersonic Core
     const outerFlameMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(2.4, 0.92, 0.22),
+      color: new THREE.Color(1.45, 0.55, 3.8),
       transparent: true,
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const innerFlameMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.35, 2.1, 3.8),
+      color: new THREE.Color(0.55, 2.6, 5.0),
       transparent: true,
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
@@ -785,32 +954,37 @@ export class HyperSupercar {
     this.outerFlameMat = outerFlameMat;
     this.innerFlameMat = innerFlameMat;
 
-    const outerConeGeo = new THREE.ConeGeometry(0.145, 1.55, 10);
+    const outerConeGeo = new THREE.ConeGeometry(0.135, 1.65, 12);
     outerConeGeo.rotateX(Math.PI * 0.5);
-    outerConeGeo.translate(0, 0, 0.78);
+    outerConeGeo.translate(0, 0, 0.82);
 
-    const innerConeGeo = new THREE.ConeGeometry(0.088, 1.05, 10);
+    const innerConeGeo = new THREE.ConeGeometry(0.078, 1.12, 12);
     innerConeGeo.rotateX(Math.PI * 0.5);
-    innerConeGeo.translate(0, 0, 0.52);
+    innerConeGeo.translate(0, 0, 0.56);
 
-    for (const ex of [-0.24, 0.24]) {
-      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.088, 0.28, 14), titaniumMat);
+    const lipGeo = new THREE.TorusGeometry(0.082, 0.015, 10, 20);
+    for (const ex of [-0.21, 0.21]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.084, 0.092, 0.16, 16, 1, true), titaniumMat);
       pipe.rotation.x = Math.PI * 0.5;
-      pipe.position.set(ex, 0.34, 2.25);
+      pipe.position.set(ex, 0.34, 2.24);
       this.chassis.add(pipe);
 
-      const bore = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.29, 12), innerPipeMat);
+      const lip = new THREE.Mesh(lipGeo, titaniumMat);
+      lip.position.set(ex, 0.34, 2.31);
+      this.chassis.add(lip);
+
+      const bore = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.064, 0.16, 14), heatBluedMat);
       bore.rotation.x = Math.PI * 0.5;
-      bore.position.set(ex, 0.34, 2.26);
+      bore.position.set(ex, 0.34, 2.23);
       this.chassis.add(bore);
 
       const outerFlame = new THREE.Mesh(outerConeGeo, outerFlameMat);
-      outerFlame.position.set(ex, 0.34, 2.34);
+      outerFlame.position.set(ex, 0.34, 2.32);
       this.chassis.add(outerFlame);
       this.flameCones.push(outerFlame);
 
       const innerFlame = new THREE.Mesh(innerConeGeo, innerFlameMat);
-      innerFlame.position.set(ex, 0.34, 2.34);
+      innerFlame.position.set(ex, 0.34, 2.32);
       this.chassis.add(innerFlame);
       this.flameCoreCones.push(innerFlame);
     }
@@ -818,7 +992,7 @@ export class HyperSupercar {
     // Shared rear dynamic point light (player car only)
     this.exhaustLight = null;
     if (!this.isAI) {
-      this.exhaustLight = new THREE.PointLight(0xff1822, 2.0, 14, 1.7);
+      this.exhaustLight = new THREE.PointLight(0xff1822, 2.2, 15, 1.65);
       this.exhaustLight.position.set(0, 0.45, 2.75);
       this.chassis.add(this.exhaustLight);
     }
@@ -925,49 +1099,61 @@ export class HyperSupercar {
     }
     this.brakeDiscMaterial.emissiveIntensity = this.brakeGlowHeat * 4.2;
 
-    const brakeIntensity = state.braking ? 6.8 : 2.6;
+    const brakeIntensity = state.braking ? 7.4 : 2.9;
     this.taillightMat.emissiveIntensity = brakeIntensity;
+    if (this.tailHaloMat) {
+      this.tailHaloMat.opacity = state.braking ? 0.34 : 0.16;
+    }
 
-    // 5. Headlights & Road Pool Glow
+    // 5. Headlights, Ground Pool & Soft Volumetric Headlight Cones (weather-reactive!)
     const lightNeed = Math.max(state.darkness || 0, state.inTunnel ? 1.0 : 0.0);
-    if (this.headlightSpot) this.headlightSpot.intensity = lightNeed * 105;
-    this.headlightBeamMat.opacity = lightNeed * (this.isAI ? 0.22 : 0.34);
-    this.headlightMat.emissiveIntensity = 2.2 + lightNeed * 2.8;
+    if (this.headlightSpot) this.headlightSpot.intensity = lightNeed * 112;
+    this.headlightBeamMat.opacity = lightNeed * (this.isAI ? 0.22 : 0.36);
+    this.headlightMat.emissiveIntensity = 2.4 + lightNeed * 3.0;
+    if (this.headlightConeMat) {
+      const weatherScatter = state.weatherMode === 'rain' ? 1.38 : (state.weatherMode === 'snow' ? 1.30 : (state.weatherMode === 'volcano' ? 1.15 : 1.0));
+      this.headlightConeMat.uniforms.uOpacity.value = lightNeed * 0.14 * weatherScatter;
+      if (state.weatherMode === 'volcano') {
+        this.headlightConeMat.uniforms.uColor.value.setHex(0xffd2a8);
+      } else {
+        this.headlightConeMat.uniforms.uColor.value.setHex(0xd8eeff);
+      }
+    }
 
-    // 6. Dual-Exhaust Blue/Orange N2O Afterburner Flames & Backfire Pops
+    // 6. Dual-Exhaust Blue/Violet N2O Afterburner Cones & Gearshift Backfire Pops
     this.backfireTimer = Math.max(0, this.backfireTimer - dt);
-    const flicker = 0.82 + Math.random() * 0.42;
+    const flicker = 0.84 + Math.random() * 0.38;
     if (state.nitroActive) {
-      // Intense electric-blue supersonic core + translucent golden-orange outer plasma sheath!
-      this.outerFlameMat.color.setRGB(2.4, 0.72, 0.12);
-      this.outerFlameMat.opacity = 0.50;
-      this.innerFlameMat.color.setRGB(0.24, 2.35, 4.8);
-      this.innerFlameMat.opacity = 0.96;
+      // Vivid electric blue/violet plasma outer sheath + cyan-white supersonic diamond core!
+      this.outerFlameMat.color.setRGB(1.55, 0.56, 4.4);
+      this.outerFlameMat.opacity = 0.62;
+      this.innerFlameMat.color.setRGB(0.45, 2.55, 5.2);
+      this.innerFlameMat.opacity = 0.98;
       for (let i = 0; i < this.flameCones.length; i++) {
         this.flameCones[i].visible = true;
         this.flameCoreCones[i].visible = true;
-        this.flameCones[i].scale.set(1.12 + Math.random() * 0.14, 1.12 + Math.random() * 0.14, 1.08 * flicker);
-        this.flameCoreCones[i].scale.set(1.12, 1.12, 1.28 * flicker);
+        this.flameCones[i].scale.set(1.12 + Math.random() * 0.14, 1.12 + Math.random() * 0.14, 1.12 * flicker);
+        this.flameCoreCones[i].scale.set(1.10, 1.10, 1.32 * flicker);
       }
       if (this.exhaustLight) {
-        this.exhaustLight.color.setHex(0x45c8ff);
-        this.exhaustLight.intensity = 14 * flicker;
+        this.exhaustLight.color.setHex(0x6e8cff);
+        this.exhaustLight.intensity = 16 * flicker;
       }
     } else if (this.backfireTimer > 0) {
       const pop = this.backfireTimer / 0.11;
-      this.outerFlameMat.color.setRGB(2.6, 0.78, 0.16);
-      this.outerFlameMat.opacity = 0.68 * pop;
-      this.innerFlameMat.color.setRGB(0.42, 1.9, 3.4);
-      this.innerFlameMat.opacity = 0.75 * pop;
+      this.outerFlameMat.color.setRGB(2.6, 0.72, 0.28);
+      this.outerFlameMat.opacity = 0.72 * pop;
+      this.innerFlameMat.color.setRGB(0.68, 1.45, 4.2);
+      this.innerFlameMat.opacity = 0.82 * pop;
       for (let i = 0; i < this.flameCones.length; i++) {
         this.flameCones[i].visible = true;
         this.flameCoreCones[i].visible = true;
-        const s = 0.25 + pop * 0.32;
-        this.flameCones[i].scale.set(0.75, 0.75, s * flicker);
-        this.flameCoreCones[i].scale.set(0.65, 0.65, s * 0.7);
+        const s = 0.26 + pop * 0.34;
+        this.flameCones[i].scale.set(0.76, 0.76, s * flicker);
+        this.flameCoreCones[i].scale.set(0.64, 0.64, s * 0.75);
       }
       if (this.exhaustLight) {
-        this.exhaustLight.color.setHex(0xff7722);
+        this.exhaustLight.color.setHex(0xff7730);
         this.exhaustLight.intensity = 9 * pop;
       }
     } else {

@@ -84,13 +84,14 @@ class ApexHorizonGame {
       }
     } catch {}
     this.needsPausedRender = true;
-    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 4);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / Math.max(1, window.innerHeight), 0.25, 2500);
@@ -126,49 +127,46 @@ class ApexHorizonGame {
 
     const grad = ctx.createLinearGradient(0, 0, 0, h);
     if (mood === 'day') {
-      grad.addColorStop(0.0, '#0c46b5');
-      grad.addColorStop(0.28, '#3f96ec');
-      grad.addColorStop(0.48, '#cceaff');
-      grad.addColorStop(0.51, '#125468');
+      grad.addColorStop(0.0, '#0a44b8');
+      grad.addColorStop(0.28, '#429ef5');
+      grad.addColorStop(0.47, '#daf2ff');
+      grad.addColorStop(0.51, '#125a72');
       grad.addColorStop(0.74, '#18202c');
       grad.addColorStop(1.0, '#090c12');
     } else if (mood === 'sunset') {
-      grad.addColorStop(0.0, '#181c4a');
-      grad.addColorStop(0.28, '#8a3952');
-      grad.addColorStop(0.47, '#ff9642');
-      grad.addColorStop(0.51, '#4c2c2e');
+      grad.addColorStop(0.0, '#181c4e');
+      grad.addColorStop(0.28, '#963b56');
+      grad.addColorStop(0.47, '#ffa44a');
+      grad.addColorStop(0.51, '#583032');
       grad.addColorStop(0.75, '#181620');
       grad.addColorStop(1.0, '#0a0910');
     } else if (mood === 'volcano') {
-      // Fiery volcanic crimson-ash sky + bright molten lava horizon bounce for cars & glass skyscrapers!
       grad.addColorStop(0.0, '#140404');
-      grad.addColorStop(0.26, '#5c1208');
-      grad.addColorStop(0.47, '#ff5614');
-      grad.addColorStop(0.52, '#ff8624');
-      grad.addColorStop(0.72, '#4a1106');
+      grad.addColorStop(0.26, '#641408');
+      grad.addColorStop(0.47, '#ff6218');
+      grad.addColorStop(0.52, '#ff982c');
+      grad.addColorStop(0.72, '#4e1206');
       grad.addColorStop(1.0, '#120403');
     } else if (mood === 'snow') {
-      // Crisp arctic starry night + cool glacial cyan-blue bounce
-      grad.addColorStop(0.0, '#030816');
-      grad.addColorStop(0.24, '#0c2d42');
-      grad.addColorStop(0.46, '#2e587a');
-      grad.addColorStop(0.52, '#425c74');
+      grad.addColorStop(0.0, '#030918');
+      grad.addColorStop(0.24, '#0f3650');
+      grad.addColorStop(0.46, '#386c92');
+      grad.addColorStop(0.52, '#4d6a84');
       grad.addColorStop(0.76, '#1a2430');
       grad.addColorStop(1.0, '#0b1018');
     } else if (mood === 'rain') {
-      // Moody storm-night slate sky + bright wet neon-city horizon reflections
-      grad.addColorStop(0.0, '#050912');
-      grad.addColorStop(0.28, '#101a2a');
-      grad.addColorStop(0.47, '#223248');
-      grad.addColorStop(0.52, '#141e2e');
+      grad.addColorStop(0.0, '#050a14');
+      grad.addColorStop(0.28, '#122036');
+      grad.addColorStop(0.47, '#2a405c');
+      grad.addColorStop(0.52, '#182438');
       grad.addColorStop(0.76, '#0a0f18');
       grad.addColorStop(1.0, '#04060a');
     } else {
-      // Pure zero-light-pollution obsidian starry night (NO green aurora!)
-      grad.addColorStop(0.0, '#01030a');
-      grad.addColorStop(0.26, '#040a1a');
-      grad.addColorStop(0.47, '#0c1830');
-      grad.addColorStop(0.51, '#0e1624');
+      // High-contrast crisp starry night reflections for clearcoat paint & skyscraper curtain walls
+      grad.addColorStop(0.0, '#02050e');
+      grad.addColorStop(0.26, '#071128');
+      grad.addColorStop(0.46, '#162a4c');
+      grad.addColorStop(0.51, '#121d30');
       grad.addColorStop(0.75, '#080b12');
       grad.addColorStop(1.0, '#04060a');
     }
@@ -178,56 +176,56 @@ class ApexHorizonGame {
     if (mood === 'day' || mood === 'sunset') {
       const sx = mood === 'day' ? w * 0.65 : w * 0.72;
       const sy = mood === 'day' ? h * 0.28 : h * 0.43;
-      const sunGrad = ctx.createRadialGradient(sx, sy, 3, sx, sy, 68);
-      sunGrad.addColorStop(0, mood === 'day' ? 'rgba(255,255,244,1.0)' : 'rgba(255,235,180,1.0)');
-      sunGrad.addColorStop(0.28, mood === 'day' ? 'rgba(255,244,210,0.68)' : 'rgba(255,150,64,0.7)');
+      const sunGrad = ctx.createRadialGradient(sx, sy, 3, sx, sy, 74);
+      sunGrad.addColorStop(0, mood === 'day' ? 'rgba(255,255,248,1.0)' : 'rgba(255,242,190,1.0)');
+      sunGrad.addColorStop(0.28, mood === 'day' ? 'rgba(255,244,210,0.74)' : 'rgba(255,158,68,0.76)');
       sunGrad.addColorStop(1, 'rgba(255,220,160,0)');
       ctx.fillStyle = sunGrad;
       ctx.fillRect(0, 0, w, h * 0.62);
 
-      ctx.fillStyle = mood === 'day' ? 'rgba(255,255,255,0.34)' : 'rgba(255,198,132,0.34)';
-      ctx.fillRect(0, h * 0.465, w, 9);
+      ctx.fillStyle = mood === 'day' ? 'rgba(255,255,255,0.44)' : 'rgba(255,204,138,0.44)';
+      ctx.fillRect(0, h * 0.465, w, 10);
     } else if (mood === 'volcano') {
-      // Intense molten horizon glow band + fiery ember streaks for dramatic reflections on car clearcoat & glass towers
-      ctx.fillStyle = 'rgba(255, 130, 32, 0.78)';
-      ctx.fillRect(0, h * 0.47, w, 14);
-      for (let x = 0; x < w; x += 14) {
-        const bh = 8 + ((x * 23) % 24);
-        ctx.fillStyle = x % 28 === 0 ? 'rgba(255, 190, 70, 0.85)' : 'rgba(255, 78, 20, 0.72)';
+      ctx.fillStyle = 'rgba(255, 146, 40, 0.88)';
+      ctx.fillRect(0, h * 0.468, w, 16);
+      for (let x = 0; x < w; x += 12) {
+        const bh = 10 + ((x * 23) % 28);
+        ctx.fillStyle = x % 24 === 0 ? 'rgba(255, 205, 82, 0.92)' : 'rgba(255, 84, 24, 0.78)';
         ctx.fillRect(x, h * 0.49 - bh, 6, bh);
       }
     } else {
       if (mood === 'snow') {
-        // Subtle arctic Aurora ribbon ONLY in SNOW mode
         const aurGrad = ctx.createLinearGradient(0, h * 0.14, w, h * 0.34);
-        aurGrad.addColorStop(0, 'rgba(30, 215, 145, 0.45)');
-        aurGrad.addColorStop(0.5, 'rgba(42, 190, 245, 0.50)');
-        aurGrad.addColorStop(1, 'rgba(110, 88, 230, 0.36)');
+        aurGrad.addColorStop(0, 'rgba(38, 228, 158, 0.56)');
+        aurGrad.addColorStop(0.5, 'rgba(54, 204, 255, 0.62)');
+        aurGrad.addColorStop(1, 'rgba(124, 96, 242, 0.46)');
         ctx.fillStyle = aurGrad;
-        ctx.fillRect(0, h * 0.19, w, 20);
+        ctx.fillRect(0, h * 0.19, w, 24);
       } else {
-        // Crisp silver moonlight specular hotspot in NIGHT / RAIN
-        const moonGrad = ctx.createRadialGradient(w * 0.68, h * 0.24, 2, w * 0.68, h * 0.24, 42);
-        moonGrad.addColorStop(0, 'rgba(235, 244, 255, 0.95)');
-        moonGrad.addColorStop(0.35, 'rgba(150, 190, 255, 0.45)');
+        // Bright crisp silver moonlight hotspot + specular sky sheen for clearcoat car curves
+        const moonGrad = ctx.createRadialGradient(w * 0.68, h * 0.24, 2, w * 0.68, h * 0.24, 52);
+        moonGrad.addColorStop(0, 'rgba(246, 250, 255, 1.0)');
+        moonGrad.addColorStop(0.32, 'rgba(166, 208, 255, 0.62)');
         moonGrad.addColorStop(1, 'rgba(100, 140, 220, 0)');
         ctx.fillStyle = moonGrad;
         ctx.fillRect(0, 0, w, h * 0.55);
       }
 
-      // Crisp pinpoint stars in reflection map
-      ctx.fillStyle = 'rgba(235, 245, 255, 0.92)';
-      for (let i = 0; i < 160; i++) {
+      // Crisp pinpoint stars + subtle overhead studio-like specular catchlight band for curved bodywork
+      ctx.fillStyle = 'rgba(240, 248, 255, 0.95)';
+      for (let i = 0; i < 180; i++) {
         const px = ((i * 197) % w);
         const py = ((i * 89) % Math.floor(h * 0.44));
-        ctx.fillRect(px, py, 1.5, 1.5);
+        ctx.fillRect(px, py, 1.6, 1.6);
       }
 
-      // High-contrast waterfront city skyscraper window reflections along horizon
-      for (let x = 0; x < w; x += 9) {
-        const bh = 8 + ((x * 17) % 22);
-        ctx.fillStyle = x % 18 === 0 ? 'rgba(255, 212, 128, 0.82)' : 'rgba(150, 218, 255, 0.62)';
-        ctx.fillRect(x, h * 0.485 - bh, 4, bh);
+      // High-contrast waterfront city skyscraper window & highway LED reflection strips along horizon
+      ctx.fillStyle = 'rgba(195, 224, 255, 0.18)';
+      ctx.fillRect(0, h * 0.468, w, 6);
+      for (let x = 0; x < w; x += 8) {
+        const bh = 9 + ((x * 17) % 26);
+        ctx.fillStyle = x % 16 === 0 ? 'rgba(255, 220, 138, 0.92)' : 'rgba(160, 224, 255, 0.72)';
+        ctx.fillRect(x, h * 0.486 - bh, 4, bh);
       }
     }
 
@@ -250,9 +248,9 @@ class ApexHorizonGame {
 
   _initWorld() {
     this.audio = new RacingAudioEngine();
-    this.track = new CoastalTrack(this.scene);
+    this.track = new CoastalTrack(this.scene, this.maxAniso);
     this.puddles = new MirrorPuddleSystem(this.scene, this.track);
-    this.env = new CoastalEnvironment(this.scene, this.track);
+    this.env = new CoastalEnvironment(this.scene, this.track, this.maxAniso);
     this.supercar = new HyperSupercar('gold');
     this.scene.add(this.supercar.root);
 
@@ -322,6 +320,10 @@ class ApexHorizonGame {
     this.race = new RaceManager(this.scene, this.track, {
       onCheckpoint: (cpIdx, raceTime, pos, lap, totalLaps) => {
         this.showToast(`CHECKPOINT ${cpIdx}/3 • P${pos}/${this.race.totalRacers} • ${this._formatTime(raceTime)}`, '#ffdc82');
+      },
+      onOvertake: (newPos, passedName) => {
+        this.audio.triggerOvertake();
+        this.showToast(`OVERTAKE! P${newPos}/${this.race.totalRacers} • PASSED ${passedName}`, '#45e0ff');
       },
       onRaceFinish: (pos, totalTime, bestLap, standings) => {
         this._showPodium(pos, totalTime, bestLap, standings);
@@ -528,27 +530,27 @@ class ApexHorizonGame {
   setGraphicsPreset(preset) {
     this.graphicsPreset = preset;
     const dpr = window.devicePixelRatio || 1;
-    const cap = this.isSoftwareRenderer ? 0.85 : 1.65;
+    const cap = this.isSoftwareRenderer ? 0.85 : 1.75;
     if (preset === 'lite') {
       this.renderer.setPixelRatio(Math.min(dpr, 0.95, cap));
       this.renderer.shadowMap.enabled = false;
       this.envUpdateInterval = 6.0;
     } else if (preset === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.15, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.20, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
       this.envUpdateInterval = 2.8;
     } else if (preset === 'ultra') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.35, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.45, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
-      this.envUpdateInterval = 1.6;
+      this.envUpdateInterval = 1.5;
     } else {
-      // ULTRA MAX (default): mobile-tuned 60 FPS cap (dpr <= 1.5), crisp 1024 shadows, half-res bloom & rich reflections
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5, cap));
+      // ULTRA MAX (default): crisp sweet-spot (dpr <= 1.75, 2048 PCFSoftShadowMap, half-res bloom, vivid PMREM reflections)
+      this.renderer.setPixelRatio(Math.min(dpr, 1.75, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
-      this.envUpdateInterval = 1.2;
+      this.envUpdateInterval = 1.1;
     }
     if (this.supercar && this.supercar.paintMaterial) {
-      this.supercar.paintMaterial.envMapIntensity = preset === 'ultra_max' ? 1.75 : (preset === 'ultra' ? 1.45 : 1.25);
+      this.supercar.paintMaterial.envMapIntensity = preset === 'ultra_max' ? 2.35 : (preset === 'ultra' ? 1.85 : 1.45);
     }
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
@@ -559,6 +561,55 @@ class ApexHorizonGame {
     if (this.env && this.env.setQualityPreset) this.env.setQualityPreset(preset);
     this.needsPausedRender = true;
     this._syncSettingsHighlights();
+  }
+
+  _cancelRaceCountdown() {
+    this.raceCountdown = 0;
+    this._lastCountdownStep = -1;
+    if (this.race) this.race.countdownActive = false;
+    const el = document.getElementById('race-countdown');
+    if (el) el.classList.remove('show', 'go');
+  }
+
+  _startRaceCountdown() {
+    if (this.gameMode !== 'race' || !this.started) {
+      this._cancelRaceCountdown();
+      return;
+    }
+    this.raceCountdown = 2.75; // 3 -> 2 -> 1 -> GO!
+    this._lastCountdownStep = -1;
+    if (this.race) this.race.countdownActive = true;
+  }
+
+  _updateRaceCountdown(dt) {
+    if (!this.raceCountdown || this.raceCountdown <= 0) return;
+    const el = document.getElementById('race-countdown');
+    this.raceCountdown -= dt;
+    if (this.raceCountdown > 0.35) {
+      const step = Math.ceil((this.raceCountdown - 0.35) / 0.8); // 3, 2, 1
+      if (step !== this._lastCountdownStep && step >= 1 && step <= 3) {
+        this._lastCountdownStep = step;
+        this.audio.triggerCountdownBeep(false);
+        if (el) {
+          el.textContent = String(step);
+          el.classList.remove('go');
+          el.classList.add('show');
+        }
+      }
+      if (this.race) this.race.countdownActive = true;
+    } else if (this.raceCountdown > 0) {
+      if (this._lastCountdownStep !== 0) {
+        this._lastCountdownStep = 0;
+        this.audio.triggerCountdownBeep(true);
+        if (this.race) this.race.countdownActive = false;
+        if (el) {
+          el.textContent = 'GO!';
+          el.classList.add('show', 'go');
+        }
+      }
+    } else {
+      this._cancelRaceCountdown();
+    }
   }
 
   _hidePodium() {
@@ -609,6 +660,7 @@ class ApexHorizonGame {
     const modeChanged = this.gameMode !== normalized;
     this.gameMode = normalized;
     this._hidePodium();
+    this._cancelRaceCountdown();
 
     const isRace = normalized === 'race';
     const isChase = normalized === 'chase';
@@ -621,6 +673,7 @@ class ApexHorizonGame {
       this.physics.resetToStart();
       if (isRace) {
         this.race.reset(this.physics.trackU);
+        if (this.started && !this._skipCountdown) this._startRaceCountdown();
       } else if (isChase) {
         this.police.reset(this.physics.trackU);
       } else if (this.taxi) {
@@ -699,7 +752,11 @@ class ApexHorizonGame {
     }
 
     if (qs.get('start') === '1' || qs.has('u') || qs.has('drive') || qs.has('cam') || qs.get('podium') === '1') {
+      if (qs.has('u') || qs.has('drive') || qs.get('freeze') === '1' || qs.get('podium') === '1') {
+        this._skipCountdown = true;
+      }
       this.startGame();
+      this._skipCountdown = false;
       const ov = document.getElementById('launch-overlay');
       if (ov) {
         ov.style.transition = 'none';
@@ -1065,10 +1122,13 @@ class ApexHorizonGame {
     const hud = document.getElementById('hud-root');
     if (hud) hud.classList.add('visible');
     this.setGameMode(this.gameMode);
+    if (this.gameMode === 'race' && !this._skipCountdown) {
+      this._startRaceCountdown();
+    }
     this._snapCameraBehindCar();
     this.showToast(
-      this.gameMode === 'chase' ? 'EVADE THE INTERCEPTORS!' : '6-CAR COASTAL RACE • GO!',
-      this.gameMode === 'chase' ? '#ff4d4d' : '#ffcf68'
+      this.gameMode === 'chase' ? 'EVADE THE INTERCEPTORS!' : (this.gameMode === 'taxi' ? 'TAXI MODE • PICK UP PASSENGER!' : '6-CAR COASTAL RACE • READY!'),
+      this.gameMode === 'chase' ? '#ff4d4d' : (this.gameMode === 'taxi' ? '#46ff98' : '#ffcf68')
     );
   }
 
@@ -1313,17 +1373,52 @@ class ApexHorizonGame {
       }
       const timerEl = document.getElementById('hud-race-timer');
       if (timerEl) timerEl.textContent = this._formatTime(this.race.raceTime);
+      const gapEl = document.getElementById('hud-race-gap');
+      if (gapEl) {
+        if (this.race.slipstreamStrength > 0.14 && this.race.gapAheadSec !== null) {
+          gapEl.style.color = '#58f0ff';
+          gapEl.textContent = `SLIPSTREAM • -${this.race.gapAheadSec.toFixed(1)}S`;
+        } else if (this.race.gapAheadSec !== null) {
+          gapEl.style.color = '#ffcf68';
+          gapEl.textContent = `AHEAD -${this.race.gapAheadSec.toFixed(1)}S`;
+        } else if (this.race.gapBehindSec !== null) {
+          gapEl.style.color = '#54ffa0';
+          gapEl.textContent = `LEAD +${this.race.gapBehindSec.toFixed(1)}S`;
+        } else {
+          gapEl.textContent = 'GAP --';
+        }
+      }
     } else if (isChase) {
       const starsEl = document.getElementById('hud-stars');
       if (starsEl) {
         const w = this.police.wantedLevel;
         starsEl.textContent = '★'.repeat(w) + '☆'.repeat(5 - w);
       }
+      const heatFill = document.getElementById('hud-heat-fill');
+      if (heatFill) {
+        heatFill.style.width = `${Math.round(THREE.MathUtils.clamp((this.police.heatProgress / 5.0) * 100, 12, 100))}%`;
+      }
       const bustWrap = document.getElementById('hud-bust-wrap');
       const bustFill = document.getElementById('hud-bust-fill');
+      const alertEl = document.getElementById('hud-chase-alert');
+      const prox = this.police.proximityDanger || 0;
+      const bust = this.police.bustProgress || 0;
       if (bustWrap && bustFill) {
-        bustWrap.style.opacity = this.police.bustProgress > 0.02 ? '1' : '0';
-        bustFill.style.width = `${Math.round(this.police.bustProgress * 100)}%`;
+        const showGauge = bust > 0.02 || prox > 0.12;
+        bustWrap.style.opacity = showGauge ? '1' : '0';
+        bustFill.style.width = `${Math.round(Math.max(bust, prox * 0.85) * 100)}%`;
+      }
+      if (alertEl) {
+        if (bust > 0.05) {
+          alertEl.style.color = '#ff3848';
+          alertEl.textContent = `BUSTED WARNING! ${Math.round(bust * 100)}%`;
+        } else if (prox > 0.20) {
+          alertEl.style.color = Math.floor(this.elapsed * 8) % 2 === 0 ? '#ff4454' : '#4aa8ff';
+          alertEl.textContent = `PROXIMITY ALERT • ${Math.round(this.police.nearestDist)}M`;
+        } else {
+          alertEl.style.color = '#ffbe68';
+          alertEl.textContent = `HEAT ${this.police.wantedLevel} • PURSUIT`;
+        }
       }
     } else if (isTaxi && this.taxi) {
       const destEl = document.getElementById('hud-taxi-dest');
@@ -1394,14 +1489,28 @@ class ApexHorizonGame {
 
     if (!this.paused) {
       this.elapsed += dt;
+      if (this.started && this._debugFreezeFramesLeft === 0) {
+        this._updateRaceCountdown(dt);
+      }
       const rawInput = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
       const inTaxiDoorSeq = Boolean(this.taxi && this.taxi.isDoorSequenceActive());
-      const input = inTaxiDoorSeq ? { steer: 0, gas: false, brake: false, nitro: false } : rawInput;
+      const inRaceGridHold = Boolean(this.gameMode === 'race' && this.race && this.race.countdownActive);
+      const input = (inTaxiDoorSeq || inRaceGridHold)
+        ? { steer: 0, gas: false, brake: false, nitro: false }
+        : rawInput;
       const darkness = Math.min(1, this.env.nightFactor + this.env.sunsetFactor * 0.5);
 
       if (this.started && this._debugFreezeFramesLeft === 0) {
         this.physics.gripMultiplier = this.env.weatherMode === 'snow' ? 0.82 : 1.0;
         this.physics.update(dt, input);
+        if (inRaceGridHold) {
+          this.physics.forwardSpeed = 0;
+          this.physics.speedKmh = 0;
+          // Allow exciting grid RPM revving while holding gas during 3-2-1 countdown!
+          if (rawInput.gas) {
+            this.physics.rpmNorm = Math.min(0.88, this.physics.rpmNorm + dt * 2.4);
+          }
+        }
         if (this.gameMode === 'race') {
           this.race.update(dt, this.physics, darkness);
         } else if (this.gameMode === 'chase') {
@@ -1409,7 +1518,8 @@ class ApexHorizonGame {
         } else if (this.taxi) {
           this.taxi.update(dt, this.physics);
         }
-        this.vfx.update(dt, this.physics, this.race.active ? this.race.rivals : null, this.camera.position, this.env.weatherMode);
+        const slipStr = (this.gameMode === 'race' && this.race.active) ? this.race.slipstreamStrength : 0;
+        this.vfx.update(dt, this.physics, this.race.active ? this.race.rivals : null, this.camera.position, this.env.weatherMode, slipStr);
 
         // Broadcast local state over NAPMultiplayerBridge if connected
         this.bridge.sendLocalState({
@@ -1438,7 +1548,7 @@ class ApexHorizonGame {
       // Sync hinged passenger door for TAXI boarding / drop-off animation
       this.supercar.setPassengerDoorOpen(this.taxi && this.taxi.active ? this.taxi.doorOpen : 0);
 
-      // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, nitro flames)
+      // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, volumetric headlight cones, blue/violet N2O flames)
       this.supercar.updateVisuals(dt, {
         forwardSpeed: this.physics.forwardSpeed,
         speedKmh: this.physics.speedKmh,
@@ -1452,6 +1562,7 @@ class ApexHorizonGame {
         rollAngle: this.physics.rollAngle,
         inTunnel: this.physics.inTunnel,
         darkness,
+        weatherMode: this.env.weatherMode,
       });
 
       this._updateCamera(dt);
@@ -1474,7 +1585,7 @@ class ApexHorizonGame {
         rpmNorm: this.physics.rpmNorm,
         gear: this.physics.gear,
         speedKmh: this.physics.speedKmh,
-        throttle: input.gas ? 1 : 0,
+        throttle: rawInput.gas ? 1 : 0,
         nitroActive: this.physics.nitroActive,
         driftSlip: this.physics.driftSlip,
         grounded: this.physics.grounded,
@@ -1483,6 +1594,8 @@ class ApexHorizonGame {
         policeActive: this.started && this.gameMode === 'chase' && this.police.isPursuitActive(),
         nearestCopDist: this.police.nearestDist,
         nearestCopApproachSpeed: this.police.nearestApproachSpeed,
+        wantedLevel: this.police.wantedLevel,
+        bustProgress: this.police.bustProgress,
         paused: !this.started || this.paused,
       });
 
