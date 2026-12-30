@@ -348,6 +348,8 @@ export class VehiclePhysics {
 
     // Strict Playable-Asphalt Guardrail Containment & Smooth Tangential Sliding
     // Keeps car strictly inside inner edge of curbs/guardrails (halfWidth - 1.35m) -> NEVER climbs barrier or falls off edge!
+    if (this.wallHitCooldown === undefined) this.wallHitCooldown = 0;
+    if (this.wallHitCooldown > 0) this.wallHitCooldown = Math.max(0, this.wallHitCooldown - clampedDt);
     this.scrapingWall = false;
     this.scrapeSide = 0;
     const safeMaxLat = Math.max(4.0, this.track.halfWidth - 1.35);
@@ -368,14 +370,24 @@ export class VehiclePhysics {
       this.heading += dH * Math.min(1, clampedDt * 16.0 + impactFactor * 0.55);
       this.yawRate *= 0.25;
       // Remove outward lateral velocity without harsh bouncing (smooth tangential slide!)
-      this.lateralSpeed = -side * Math.min(1.6, 0.45 + impactFactor * 1.1);
-      this.forwardSpeed *= 1.0 - Math.min(0.12, clampedDt * 1.2 + impactFactor * 0.06);
+      this.lateralSpeed = -side * Math.min(1.8, 0.5 + impactFactor * 1.2);
+
+      // Fair 20-25% speed dip on hard guardrail contact so clean lines, drifting, and smart N2O matter!
+      let hardHit = false;
+      if (this.wallHitCooldown <= 0 && Math.abs(this.forwardSpeed) > 16) {
+        const dip = 0.20 + Math.min(0.05, impactFactor * 0.08);
+        this.forwardSpeed *= (1.0 - dip);
+        this.wallHitCooldown = 0.65;
+        hardHit = true;
+      } else {
+        this.forwardSpeed *= 1.0 - Math.min(0.08, clampedDt * 1.45 + impactFactor * 0.04);
+      }
 
       nextSample = this.track.sampleAtPosition(this.pos, this.trackU);
       if (Math.abs(this.forwardSpeed) > 8) {
         this.scrapingWall = true;
         this.scrapeSide = side;
-        if (this.cb.onWallScrape) this.cb.onWallScrape(side, Math.abs(this.forwardSpeed));
+        if (this.cb.onWallScrape) this.cb.onWallScrape(side, Math.abs(this.forwardSpeed), hardHit);
       }
     }
 
@@ -774,36 +786,39 @@ export class PoliceChaseManager {
         unit.speed *= Math.pow(0.24, clampedDt);
       } else {
         const playerSpd = Math.max(0, player.forwardSpeed);
-        // Fair, escapable pacing: skilled N2O + Boost Pad driving opens real distance!
-        const maxCopSpd = 82.0 + this.wantedLevel * 2.4; // 84.4..94.0 m/s (~304..338 km/h max)
+        // Aggressive rear pursuit pacing (1/2/3 units strictly behind): closes hard on mistakes, escapable with clean speed + N2O!
+        const maxCopSpd = 85.0 + this.wantedLevel * 2.6; // 87.6..98.0 m/s (~315..352 km/h max)
         let desiredSpeed;
 
         if (distAlong < 4) {
-          // Never crowd in front of player: smoothly drop right back to rear-bumper pursuit!
-          desiredSpeed = Math.max(22, playerSpd - 12);
+          // Never crowd in front of player: smoothly brake right back behind rear bumper!
+          desiredSpeed = Math.max(0, playerSpd - 12);
+        } else if (distAlong < 20 && playerSpd < 18) {
+          // Pinning a slow player (< 65 km/h): match their speed cleanly at ~5.5m behind so BUSTED danger bar fills!
+          desiredSpeed = Math.max(0, playerSpd + THREE.MathUtils.clamp((distAlong - 5.5) * 1.15, -6, 10));
         } else if (distAlong > 55) {
-          // Closing from medium/far behind at fair pursuit speed
-          desiredSpeed = Math.min(maxCopSpd, Math.max(52, playerSpd + 6 + this.wantedLevel * 1.4));
+          // Aggressive closing from behind so cruisers stay a real threat
+          desiredSpeed = Math.min(maxCopSpd, Math.max(58, playerSpd + 8.5 + this.wantedLevel * 1.6));
         } else if (distAlong > 14) {
-          // Intense rear-mirror tailing right behind the player
-          desiredSpeed = Math.min(maxCopSpd - 2, Math.max(40, playerSpd + 3.5 + this.wantedLevel * 0.9));
+          // Intense rear-mirror pursuit pressuring the player's bumper
+          desiredSpeed = Math.min(maxCopSpd - 1.5, Math.max(36, playerSpd + 5.0 + this.wantedLevel * 1.1));
         } else {
-          // Close tailing / flank pressure without unfair rubber-band teleporting
-          desiredSpeed = Math.min(maxCopSpd - 4, Math.max(28, playerSpd + 1.5));
+          // Tight rear-flank pin pressure without unfair instant teleporting
+          desiredSpeed = Math.min(maxCopSpd - 3.0, Math.max(playerSpd + 2.2, 20));
         }
 
-        const accelRate = desiredSpeed > unit.speed ? 3.2 : 4.6;
+        const accelRate = desiredSpeed > unit.speed ? 4.2 : 6.5;
         unit.speed += (desiredSpeed - unit.speed) * Math.min(1, clampedDt * accelRate);
 
         // Clean rear pursuit flanking (stagger left/right lanes behind player)
-        const flankSpread = this.wantedLevel >= 3 ? 2.4 : 2.9;
+        const flankSpread = this.wantedLevel >= 3 ? 2.3 : 2.8;
         unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * flankSpread, -8.8, 8.8);
       }
 
       // Advance along unified spline
       unit.u = (((unit.u + (unit.speed * clampedDt) / totalLen) % 1) + 1) % 1;
       const latDelta = unit.targetLateral - unit.lateral;
-      const latStep = latDelta * Math.min(1, clampedDt * 3.2);
+      const latStep = latDelta * Math.min(1, clampedDt * 3.4);
       unit.lateral = THREE.MathUtils.clamp(unit.lateral + latStep, -9.4, 9.4);
       unit.steerVisual = THREE.MathUtils.clamp(-latDelta * 0.08, -0.42, 0.42);
 
@@ -835,7 +850,7 @@ export class PoliceChaseManager {
         nearestApproach = this._cVel.dot(this._cToP);
       }
 
-      if (dist < 13.0) closeCopCount++;
+      if (dist < 17.5) closeCopCount++;
 
       unit.model.updateSirens(clampedDt, unit.speed, false, unit.steerVisual);
       lightCandidates.push({
@@ -884,7 +899,7 @@ export class PoliceChaseManager {
           player.nitro = Math.min(1, player.nitro + 0.35);
           if (this.cb.onTakedown) this.cb.onTakedown(this.takedowns, unit.pos);
         } else {
-          player.forwardSpeed *= 0.92;
+          player.forwardSpeed *= 0.90;
           if (this.cb.onPoliceCollision) this.cb.onPoliceCollision(unit.pos, false);
         }
       }
@@ -910,16 +925,21 @@ export class PoliceChaseManager {
     this.nearestApproachSpeed = nearestApproach;
     this.proximityDanger = THREE.MathUtils.clamp(1.0 - (nearestDist - 8.0) / 34.0, 0, 1);
 
-    // Bust meter climbs only when pinned slow right beside a cruiser; clears quickly when accelerating away
+    // Real BUSTED danger bar: fills slowly when pinned close under 60 KM/H; resets quickly above 110 KM/H or on N2O!
     if (!this.busted) {
-      if (closeCopCount > 0 && player.speedKmh < 24) {
-        this.bustProgress = Math.min(1, this.bustProgress + clampedDt * 0.30);
+      const escapingFast = player.speedKmh > 110 || player.nitroActive || (player.boostPadTimer > 0);
+      if (closeCopCount > 0 && player.speedKmh < 60 && !escapingFast) {
+        const slowFactor = Math.min(0.10, (60 - player.speedKmh) * 0.002);
+        const packFactor = Math.min(0.10, (closeCopCount - 1) * 0.045);
+        this.bustProgress = Math.min(1, this.bustProgress + clampedDt * (0.20 + slowFactor + packFactor));
         if (this.bustProgress >= 1) {
           this.busted = true;
           if (this.cb.onBusted) this.cb.onBusted();
         }
+      } else if (escapingFast) {
+        this.bustProgress = Math.max(0, this.bustProgress - clampedDt * 0.80);
       } else {
-        this.bustProgress = Math.max(0, this.bustProgress - clampedDt * 0.55);
+        this.bustProgress = Math.max(0, this.bustProgress - clampedDt * 0.28);
       }
     }
   }
@@ -1204,29 +1224,30 @@ export class RaceManager {
       const turnDot = THREE.MathUtils.clamp(fNow.tangent.dot(fAhead.tangent), 0, 1);
       const cornerFactor = THREE.MathUtils.clamp((1 - turnDot) * 14.0, 0, 1);
 
-      // Fair, competitive racing speed (~245-272 km/h on straights vs player 291/340 km/h) so average players fight for 1st-3rd!
-      let targetSpeed = (74.5 - cornerFactor * 24.0) * r.skill;
+      // Sweet-spot competitive racing speed (~268-296 km/h on straights vs player 291 cruise / 340 N2O):
+      // Tight close battles for 1st-3rd — clean lines, slipstream & N2O win, while mistakes or wall scrapes let rivals overtake!
+      let targetSpeed = (81.5 - cornerFactor * 22.0) * r.skill;
 
-      // Smooth fair rubber-banding: ease AI throttle smoothly when >120m ahead; gentle catch-up if far behind
+      // Fair pack rubber-banding: ease AI throttle smoothly when >120m ahead; keep trailing rivals threatening when player pulls ahead
       const gapM = (playerProgress - r.progress) * totalLen;
       if (!this.finished) {
         if (gapM < -120) {
-          targetSpeed *= 0.76;
-        } else if (gapM < -55) {
-          targetSpeed = Math.max(48, targetSpeed - Math.min(10, (-gapM - 55) * 0.13));
-        } else if (gapM > 65) {
-          targetSpeed = Math.min(86, targetSpeed + Math.min(11, (gapM - 65) * 0.12));
+          targetSpeed *= 0.80;
+        } else if (gapM < -60) {
+          targetSpeed = Math.max(54, targetSpeed - Math.min(9, (-gapM - 60) * 0.12));
+        } else if (gapM > 45) {
+          targetSpeed = Math.min(93, targetSpeed + Math.min(13, (gapM - 45) * 0.15));
         }
       }
 
-      // Rival N2O burst on long open straights only when trailing well behind player
-      r.nitroActive = !this.finished && cornerFactor < 0.08 && gapM > 45 && r.speed > 52 && Math.sin(this.aiClock * 0.9 + r.phaseSeed) > 0.45;
-      if (r.nitroActive) targetSpeed += 6.5;
+      // Rival N2O burst on long open straights when battling close or chasing
+      r.nitroActive = !this.finished && cornerFactor < 0.08 && gapM > 20 && r.speed > 56 && Math.sin(this.aiClock * 0.95 + r.phaseSeed) > 0.35;
+      if (r.nitroActive) targetSpeed += 7.5;
 
-      const accel = targetSpeed > r.speed ? 19.5 : 30.0;
+      const accel = targetSpeed > r.speed ? 21.5 : 30.0;
       r.braking = targetSpeed < r.speed - 4.5;
       r.speed += Math.sign(targetSpeed - r.speed) * Math.min(Math.abs(targetSpeed - r.speed), accel * clampedDt);
-      r.speed = Math.max(12, Math.min(90, r.speed));
+      r.speed = Math.max(12, Math.min(96, r.speed));
 
       // Advance along unified spline & detect rival lap completion
       const prevU = r.u;
@@ -1393,10 +1414,10 @@ export class TaxiModeManager {
     this.firstPickupWon = true;
     this.clock = 0;
 
-    // Quick door-open/close choreography state
+    // Full ~1.6s door-open/close enter & exit choreography state
     this.doorOpen = 0; // 0..1 synced to player supercar hinged door
     this.seqTimer = 0;
-    this.seqDuration = 1.05;
+    this.seqDuration = 1.60;
     this.seqDoorSoundFired = false;
     this.pendingPayout = null;
 
@@ -1405,6 +1426,12 @@ export class TaxiModeManager {
 
     // Scratch vectors & matrices (zero per-frame GC allocations)
     this._up = new THREE.Vector3(0, 1, 0);
+    this.curbPos = new THREE.Vector3();
+    this._doorPos = new THREE.Vector3();
+    this._seatPos = new THREE.Vector3();
+    this._exitCurbPos = new THREE.Vector3();
+    this._carRight = new THREE.Vector3();
+    this._carFwd = new THREE.Vector3();
     this._prevPlayerPos = new THREE.Vector3();
     this._hasPrevPos = false;
     this._rtFwd = new THREE.Vector3();
@@ -1413,6 +1440,7 @@ export class TaxiModeManager {
     this._rtRotMat = new THREE.Matrix4();
 
     this._buildVisuals();
+    this._buildPassenger();
     this._initRivalTaxis();
   }
 
@@ -1485,7 +1513,7 @@ export class TaxiModeManager {
     halo.position.y = 0.16;
     this.ringGroup.add(halo);
 
-    // 2. Minimal Compact Pin Chevron + Crisp Floating VIP Badge Sprite (zero clunky blocky figures!)
+    // 2. Minimal Compact Pin Chevron + Crisp Floating VIP Badge Sprite
     this.pinGroup = new THREE.Group();
     this.pinMat = new THREE.MeshStandardMaterial({
       color: this.markerColor.clone(),
@@ -1520,6 +1548,147 @@ export class TaxiModeManager {
     this.ringGroup.add(this.badgeSprite);
 
     this.group.add(this.ringGroup);
+  }
+
+  _buildPassenger() {
+    // Sleek, cleanly proportioned stylized 3D VIP passenger standing on the sidewalk curb beside the pickup bay
+    this.passenger = new THREE.Group();
+    this.paxMaterials = [];
+
+    const makePaxMat = (color, roughness = 0.50, metalness = 0.10, emissive = 0x000000, emissiveIntensity = 0) => {
+      const m = new THREE.MeshStandardMaterial({
+        color,
+        roughness,
+        metalness,
+        emissive,
+        emissiveIntensity,
+        transparent: true,
+        opacity: 1.0,
+      });
+      this.paxMaterials.push(m);
+      return m;
+    };
+
+    const coatMat = makePaxMat(0x1b2334, 0.48, 0.14);
+    const slackMat = makePaxMat(0x131822, 0.56, 0.10);
+    const shirtMat = makePaxMat(0xeef3fa, 0.38, 0.04, 0x262f3c, 0.24);
+    const skinMat = makePaxMat(0xdca886, 0.54, 0.04);
+    const hairMat = makePaxMat(0x181312, 0.60, 0.12);
+    const shoeMat = makePaxMat(0x101116, 0.32, 0.26);
+    const accentGold = makePaxMat(0xffd46a, 0.22, 0.82, 0xffaa2c, 0.65);
+
+    // Subtle grounded contact shadow disc
+    const shadMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    });
+    this.paxMaterials.push(shadMat);
+    const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.34, 20), shadMat);
+    shadowDisc.rotation.x = -Math.PI * 0.5;
+    shadowDisc.position.y = 0.024;
+    this.passenger.add(shadowDisc);
+
+    // Articulated slim legs + sculpted shoes
+    const legGeo = new THREE.CapsuleGeometry(0.062, 0.62, 6, 12);
+    const shoeGeo = new THREE.SphereGeometry(0.070, 12, 8);
+    shoeGeo.scale(0.86, 0.50, 1.52);
+
+    this.paxLeftLeg = new THREE.Group();
+    this.paxLeftLeg.position.set(-0.098, 0.83, 0);
+    const lLeg = new THREE.Mesh(legGeo, slackMat);
+    lLeg.position.y = -0.37;
+    const lShoe = new THREE.Mesh(shoeGeo, shoeMat);
+    lShoe.position.set(0, -0.78, 0.04);
+    this.paxLeftLeg.add(lLeg, lShoe);
+    this.passenger.add(this.paxLeftLeg);
+
+    this.paxRightLeg = new THREE.Group();
+    this.paxRightLeg.position.set(0.098, 0.83, 0);
+    const rLeg = new THREE.Mesh(legGeo, slackMat);
+    rLeg.position.y = -0.37;
+    const rShoe = new THREE.Mesh(shoeGeo, shoeMat);
+    rShoe.position.set(0, -0.78, 0.04);
+    this.paxRightLeg.add(rLeg, rShoe);
+    this.passenger.add(this.paxRightLeg);
+
+    // Upper body pivot (bends gracefully when stepping into/out of low supercar cockpit)
+    this.paxUpper = new THREE.Group();
+    this.paxUpper.position.set(0, 0.85, 0);
+    this.passenger.add(this.paxUpper);
+
+    // Tapered tailored coat torso
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.145, 0.56, 16), coatMat);
+    torso.scale.set(1.0, 1.0, 0.64);
+    torso.position.y = 0.28;
+    this.paxUpper.add(torso);
+
+    // Crisp V-collar shirt & subtle gold VIP lapel pin
+    const shirt = new THREE.Mesh(new THREE.CylinderGeometry(0.080, 0.040, 0.21, 12), shirtMat);
+    shirt.position.set(0, 0.44, 0.090);
+    this.paxUpper.add(shirt);
+
+    const lapelPin = new THREE.Mesh(new THREE.SphereGeometry(0.021, 8, 8), accentGold);
+    lapelPin.position.set(0.075, 0.43, 0.120);
+    this.paxUpper.add(lapelPin);
+
+    // Smooth rounded shoulders
+    const shoulderGeo = new THREE.SphereGeometry(0.074, 12, 8);
+    const lSh = new THREE.Mesh(shoulderGeo, coatMat);
+    lSh.position.set(-0.20, 0.51, 0);
+    const rSh = new THREE.Mesh(shoulderGeo, coatMat);
+    rSh.position.set(0.20, 0.51, 0);
+    this.paxUpper.add(lSh, rSh);
+
+    // Neck + sculpted head + modern swept hair
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.09, 12), skinMat);
+    neck.position.y = 0.60;
+    this.paxUpper.add(neck);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.108, 16, 12), skinMat);
+    head.scale.set(0.92, 1.06, 0.96);
+    head.position.y = 0.74;
+    this.paxUpper.add(head);
+
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.112, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+    hair.scale.set(0.95, 1.04, 1.0);
+    hair.position.set(0, 0.755, -0.012);
+    this.paxUpper.add(hair);
+
+    // Articulated slim arms + hands
+    const armGeo = new THREE.CapsuleGeometry(0.044, 0.44, 6, 10);
+    const handGeo = new THREE.SphereGeometry(0.043, 8, 8);
+
+    this.paxLeftArm = new THREE.Group();
+    this.paxLeftArm.position.set(-0.22, 0.50, 0);
+    const lArm = new THREE.Mesh(armGeo, coatMat);
+    lArm.position.y = -0.24;
+    const lHand = new THREE.Mesh(handGeo, skinMat);
+    lHand.position.y = -0.50;
+    this.paxLeftArm.add(lArm, lHand);
+    this.paxUpper.add(this.paxLeftArm);
+
+    this.paxRightArm = new THREE.Group();
+    this.paxRightArm.position.set(0.22, 0.50, 0);
+    const rArm = new THREE.Mesh(armGeo, coatMat);
+    rArm.position.y = -0.24;
+    const rHand = new THREE.Mesh(handGeo, skinMat);
+    rHand.position.y = -0.50;
+    this.paxRightArm.add(rArm, rHand);
+    this.paxUpper.add(this.paxRightArm);
+
+    this.passenger.visible = false;
+    this.group.add(this.passenger);
+  }
+
+  _setPassengerOpacity(alpha) {
+    const a = THREE.MathUtils.clamp(alpha, 0, 1);
+    this.passenger.visible = this.active && a > 0.01;
+    for (let i = 0; i < this.paxMaterials.length; i++) {
+      const m = this.paxMaterials[i];
+      m.opacity = i === 0 ? a * 0.38 : a;
+    }
   }
 
   _initRivalTaxis() {
@@ -1609,6 +1778,12 @@ export class TaxiModeManager {
     const norm = this.track.getTrackNormal(s, lat);
     this.ringGroup.position.copy(this.targetPos);
     this.ringGroup.quaternion.setFromUnitVectors(this._up, norm);
+
+    // Sidewalk curb anchor cleanly beside the pickup/drop-off bay
+    const sideSign = lat >= 0 ? 1 : -1;
+    const curbLat = sideSign * (this.track.halfWidth + 0.42);
+    this.curbPos.copy(this.track.getTrackPoint(s, curbLat));
+    this.curbPos.y += 0.08;
   }
 
   _placeRivalTaxiTransform(rt, laneYaw) {
@@ -1661,6 +1836,7 @@ export class TaxiModeManager {
     this.active = isTaxi;
     this.group.visible = isTaxi;
     this.doorOpen = 0;
+    if (!isTaxi) this._setPassengerOpacity(0);
     for (const rt of this.rivalTaxis) {
       rt.active = isTaxi;
       rt.model.root.visible = isTaxi;
@@ -1710,6 +1886,16 @@ export class TaxiModeManager {
     this._updateBadgeTexture(`VIP • $${this.estFare} • ${this.estTimerSec}S`, '#48ff9b');
     this.ringGroup.visible = true;
 
+    // Stand waiting VIP passenger cleanly on the sidewalk curb beside the emerald pickup bay
+    this.passenger.position.copy(this.curbPos);
+    this.passenger.lookAt(this.targetPos.x, this.curbPos.y, this.targetPos.z);
+    this.paxUpper.rotation.set(0, 0, 0);
+    this.paxUpper.position.y = 0.85;
+    this.paxLeftLeg.rotation.x = 0;
+    this.paxRightLeg.rotation.x = 0;
+    this.paxLeftArm.rotation.set(0, 0, 0.08);
+    this._setPassengerOpacity(1.0);
+
     // Launch 2 AI Rival Taxis behind/alongside racing to the same VIP bay!
     const totalLen = this.track.totalLength;
     for (let i = 0; i < this.rivalTaxis.length; i++) {
@@ -1724,14 +1910,22 @@ export class TaxiModeManager {
     }
   }
 
-  _beginBoarding() {
+  _beginBoarding(player) {
     this.phase = 'boarding';
     this.seqTimer = 0;
-    this.seqDuration = 1.05;
+    this.seqDuration = 1.60;
     this.seqDoorSoundFired = false;
     this.doorOpen = 0;
     this.firstPickupWon = true;
     this.ringGroup.visible = false;
+
+    // Compute world anchors for right-side (+X) passenger door & interior seat
+    this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
+    this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
+    this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.48).addScaledVector(this._carFwd, -0.04);
+    this._doorPos.y = player.pos.y;
+    this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.34).addScaledVector(this._carFwd, 0.04);
+    this._seatPos.y = player.pos.y + 0.14;
   }
 
   _spawnDropoff(playerU) {
@@ -1756,16 +1950,17 @@ export class TaxiModeManager {
     this._placeMarkerOnRoad(this.targetU, this.targetLat);
     this._updateBadgeTexture(`DROP-OFF • ${this.targetLandmark.name}`, '#ffd85e');
     this.ringGroup.visible = true;
+    this._setPassengerOpacity(0);
 
     if (this.cb.onTripStart) {
       this.cb.onTripStart(this.targetLandmark.name, this.timerMax, this.estFare, this.firstPickupWon);
     }
   }
 
-  _beginExiting() {
+  _beginExiting(player) {
     this.phase = 'exiting';
     this.seqTimer = 0;
-    this.seqDuration = 0.85;
+    this.seqDuration = 1.60;
     this.seqDoorSoundFired = false;
     this.doorOpen = 0;
     this.ringGroup.visible = false;
@@ -1788,6 +1983,24 @@ export class TaxiModeManager {
       usedCombo,
       totalEarned,
     };
+
+    // Anchor reverse exit choreography from right-side seat -> door -> sidewalk curb
+    this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
+    this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
+    this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.34).addScaledVector(this._carFwd, 0.04);
+    this._seatPos.y = player.pos.y + 0.14;
+    this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.52).addScaledVector(this._carFwd, -0.04);
+    this._doorPos.y = player.pos.y;
+    this._exitCurbPos.copy(this.curbPos);
+    if (this._exitCurbPos.distanceToSquared(this._doorPos) > 64) {
+      // Fallback sidewalk point cleanly to the right of the car if player stopped far from landmark curb
+      this._exitCurbPos.copy(player.pos).addScaledVector(this._carRight, 3.6).addScaledVector(this._carFwd, 0.25);
+      this._exitCurbPos.y = player.pos.y + 0.06;
+    }
+
+    this.passenger.position.copy(this._seatPos);
+    this.passenger.lookAt(this._doorPos.x, this._seatPos.y, this._doorPos.z);
+    this._setPassengerOpacity(0);
   }
 
   _nearestLandmark(u) {
@@ -1907,34 +2120,74 @@ export class TaxiModeManager {
     // Update 2 AI Rival Taxis racing on the loop
     this._updateRivalTaxis(clampedDt, player, darkness);
 
-    // --- PHASE: QUICK BOARDING DOOR SEQUENCE (~1.05s) ---
+    // --- PHASE: FULL PICKUP BOARDING CHOREOGRAPHY (~1.60s) ---
     if (this.phase === 'boarding') {
       this.seqTimer += clampedDt;
       const t = this.seqTimer;
 
+      // Gently bring supercar to a poised standstill in Gear 1 while passenger boards
       player.forwardSpeed *= Math.exp(-9.0 * clampedDt);
       player.lateralSpeed *= Math.exp(-10.0 * clampedDt);
       if (Math.abs(player.forwardSpeed) < 0.08) player.forwardSpeed = 0;
 
-      // Hinged door opens (0..0.28s) -> holds (0.28..0.68s) -> shuts cleanly (0.68..0.98s)
-      if (t < 0.28) this.doorOpen = t / 0.28;
-      else if (t < 0.68) this.doorOpen = 1.0;
-      else if (t < 0.98) this.doorOpen = 1.0 - (t - 0.68) / 0.30;
+      // Refresh right-side door & seat world anchors as car settles
+      this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
+      this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
+      this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.48).addScaledVector(this._carFwd, -0.04);
+      this._doorPos.y = player.pos.y;
+      this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.34).addScaledVector(this._carFwd, 0.04);
+      this._seatPos.y = player.pos.y + 0.14;
+
+      if (t < 0.58) {
+        // 0.00 - 0.58s: Passenger walks smoothly from sidewalk curb to right-side passenger door
+        const w = t / 0.58;
+        const easeW = w * w * (3 - 2 * w);
+        this.passenger.position.lerpVectors(this.curbPos, this._doorPos, easeW);
+        this.passenger.lookAt(this._doorPos.x, this.passenger.position.y, this._doorPos.z);
+        const stride = Math.sin(t * 16.5);
+        this.paxLeftLeg.rotation.x = stride * 0.54;
+        this.paxRightLeg.rotation.x = -stride * 0.54;
+        this.paxLeftArm.rotation.set(-stride * 0.40, 0, 0.08);
+        this.paxRightArm.rotation.set(stride * 0.40, 0, -0.08);
+        this.paxUpper.rotation.x = 0.08;
+        this.paxUpper.position.y = 0.85 + Math.abs(stride) * 0.028;
+        this._setPassengerOpacity(1.0);
+      } else if (t < 1.18) {
+        // 0.58 - 1.18s: Passenger bends & steps smoothly into seat and fades into cockpit
+        const e = (t - 0.58) / 0.60;
+        const easeE = e * e * (3 - 2 * e);
+        this.passenger.position.lerpVectors(this._doorPos, this._seatPos, easeE);
+        this.passenger.lookAt(this._seatPos.x, this.passenger.position.y, this._seatPos.z);
+        this.paxLeftLeg.rotation.x = -easeE * 0.55;
+        this.paxRightLeg.rotation.x = -easeE * 0.35;
+        this.paxUpper.rotation.x = 0.12 + easeE * 0.58;
+        this.paxUpper.position.y = 0.85 - easeE * 0.25;
+        this._setPassengerOpacity(1.0 - Math.pow(e, 1.35));
+      } else {
+        this._setPassengerOpacity(0);
+      }
+
+      // Hinged door swings open (0.30..0.64s) -> holds open (0.64..1.18s) -> swings shut (1.18..1.54s)
+      if (t < 0.30) this.doorOpen = 0;
+      else if (t < 0.64) this.doorOpen = (t - 0.30) / 0.34;
+      else if (t < 1.18) this.doorOpen = 1.0;
+      else if (t < 1.54) this.doorOpen = 1.0 - (t - 1.18) / 0.36;
       else this.doorOpen = 0;
 
-      if (!this.seqDoorSoundFired && t >= 0.94) {
+      if (!this.seqDoorSoundFired && t >= 1.50) {
         this.seqDoorSoundFired = true;
         if (this.cb.onDoorThud) this.cb.onDoorThud(true);
       }
 
       if (t >= this.seqDuration) {
         this.doorOpen = 0;
+        this._setPassengerOpacity(0);
         this._spawnDropoff(player.trackU);
       }
       return;
     }
 
-    // --- PHASE: QUICK EXIT DOOR SEQUENCE (~0.85s) ---
+    // --- PHASE: FULL REVERSE DROP-OFF CHOREOGRAPHY (~1.60s) ---
     if (this.phase === 'exiting') {
       this.seqTimer += clampedDt;
       const t = this.seqTimer;
@@ -1943,18 +2196,52 @@ export class TaxiModeManager {
       player.lateralSpeed *= Math.exp(-10.0 * clampedDt);
       if (Math.abs(player.forwardSpeed) < 0.08) player.forwardSpeed = 0;
 
-      if (t < 0.22) this.doorOpen = t / 0.22;
-      else if (t < 0.54) this.doorOpen = 1.0;
-      else if (t < 0.80) this.doorOpen = 1.0 - (t - 0.54) / 0.26;
+      // Hinged door opens (0.00..0.32s) -> holds open while stepping out (0.32..0.78s) -> swings shut (0.78..1.12s)
+      if (t < 0.32) this.doorOpen = t / 0.32;
+      else if (t < 0.78) this.doorOpen = 1.0;
+      else if (t < 1.12) this.doorOpen = 1.0 - (t - 0.78) / 0.34;
       else this.doorOpen = 0;
 
-      if (!this.seqDoorSoundFired && t >= 0.76) {
+      if (!this.seqDoorSoundFired && t >= 1.08) {
         this.seqDoorSoundFired = true;
         if (this.cb.onDoorThud) this.cb.onDoorThud(false);
       }
 
+      if (t < 0.24) {
+        this._setPassengerOpacity(0);
+      } else if (t < 0.78) {
+        // 0.24 - 0.78s: Passenger steps out of cockpit seat beside right-side door & straightens up
+        const u = (t - 0.24) / 0.54;
+        const easeU = u * u * (3 - 2 * u);
+        this.passenger.position.lerpVectors(this._seatPos, this._doorPos, easeU);
+        this.passenger.lookAt(this._doorPos.x, this.passenger.position.y, this._doorPos.z);
+        this.paxLeftLeg.rotation.x = -(1 - easeU) * 0.48;
+        this.paxRightLeg.rotation.x = -(1 - easeU) * 0.30;
+        this.paxUpper.rotation.x = (1 - easeU) * 0.54;
+        this.paxUpper.position.y = 0.85 - (1 - easeU) * 0.22;
+        this.paxLeftArm.rotation.set(0, 0, 0.08);
+        this.paxRightArm.rotation.set(0, 0, -0.08);
+        this._setPassengerOpacity(Math.min(1.0, u * 2.4));
+      } else {
+        // 0.78 - 1.60s: Door shuts as passenger walks smoothly onto the sidewalk curb and fades out cleanly
+        const w = Math.min(1, (t - 0.78) / 0.80);
+        const easeW = w * w * (3 - 2 * w);
+        this.passenger.position.lerpVectors(this._doorPos, this._exitCurbPos, easeW);
+        this.passenger.lookAt(this._exitCurbPos.x, this.passenger.position.y, this._exitCurbPos.z);
+        const stride = Math.sin((t - 0.78) * 16.0);
+        this.paxLeftLeg.rotation.x = stride * 0.50;
+        this.paxRightLeg.rotation.x = -stride * 0.50;
+        this.paxLeftArm.rotation.set(-stride * 0.38, 0, 0.08);
+        this.paxRightArm.rotation.set(stride * 0.38, 0, -0.08);
+        this.paxUpper.rotation.x = 0.06;
+        this.paxUpper.position.y = 0.85 + Math.abs(stride) * 0.025;
+        const fadeAlpha = w < 0.42 ? 1.0 : Math.max(0, 1.0 - (w - 0.42) / 0.58);
+        this._setPassengerOpacity(fadeAlpha);
+      }
+
       if (t >= this.seqDuration) {
         this.doorOpen = 0;
+        this._setPassengerOpacity(0);
         const pay = this.pendingPayout;
         this.pendingPayout = null;
         if (pay) {
@@ -1979,9 +2266,16 @@ export class TaxiModeManager {
     this.distanceM = Math.round(Math.min(directDist, du * this.track.totalLength + 20));
 
     if (this.phase === 'pickup') {
+      // Waiting passenger waves smoothly on the sidewalk curb facing the approaching supercar!
+      this.passenger.lookAt(player.pos.x, this.curbPos.y, player.pos.z);
+      const wave = Math.sin(this.clock * 6.0);
+      this.paxRightArm.rotation.set(0, 0, -2.52 + wave * 0.34);
+      this.paxLeftArm.rotation.set(0, 0, 0.08 + Math.sin(this.clock * 2.0) * 0.04);
+      this.paxUpper.position.y = 0.85 + Math.sin(this.clock * 3.0) * 0.014;
+
       if (directDist < 10.6) {
         if (player.speedKmh < 58) {
-          this._beginBoarding();
+          this._beginBoarding(player);
         } else if (this.slowHintCooldown <= 0) {
           this.slowHintCooldown = 1.6;
           if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN TO CLAIM VIP PICKUP');
@@ -2018,7 +2312,7 @@ export class TaxiModeManager {
 
       if (directDist < 10.8) {
         if (player.speedKmh < 65) {
-          this._beginExiting();
+          this._beginExiting(player);
         } else if (this.slowHintCooldown <= 0) {
           this.slowHintCooldown = 1.6;
           if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN IN GOLD BAY TO DROP OFF');
@@ -2030,7 +2324,7 @@ export class TaxiModeManager {
 
 // Sparse Single-Lane Highway Traffic Manager:
 // Strictly 6 widely-spaced civilian sports cars (~590m apart) on outer lanes (±6.4m) so ≥2 wide clear lanes
-// are ALWAYS open (never walling off the highway!) + rewarding NEAR MISS! +N2O detection!
+// are ALWAYS open (never walling off the highway!) + thrilling risk/reward collision & NEAR MISS! combo!
 export class TrafficManager {
   constructor(scene, track, callbacks = {}) {
     this.scene = scene;
@@ -2038,6 +2332,8 @@ export class TrafficManager {
     this.cb = callbacks;
     this.cars = [];
     this.active = true;
+    this.nearMissCombo = 0;
+    this.nearMissComboTimer = 0;
 
     this._tFwd = new THREE.Vector3();
     this._tRight = new THREE.Vector3();
@@ -2073,6 +2369,8 @@ export class TrafficManager {
   }
 
   reset(playerU = 0.004) {
+    this.nearMissCombo = 0;
+    this.nearMissComboTimer = 0;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       // Space evenly around the loop starting >= 150m ahead of player
@@ -2104,6 +2402,11 @@ export class TrafficManager {
     const clampedDt = Math.min(dt, 0.04);
     const totalLen = this.track.totalLength;
     const playerLat = player.lastTrackSample ? player.lastTrackSample.lateral : 0;
+
+    if (this.nearMissComboTimer > 0) {
+      this.nearMissComboTimer = Math.max(0, this.nearMissComboTimer - clampedDt);
+      if (this.nearMissComboTimer <= 0) this.nearMissCombo = 0;
+    }
 
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
@@ -2149,22 +2452,29 @@ export class TrafficManager {
       const absAlong = Math.abs(distAlong);
       const absLat = Math.abs(latDiff);
 
-      // Clean Elastic Traffic Collision
+      // Risky Traffic Collision: noticeable elastic bounce + brief ~28% speed drop + combo reset!
       if (absAlong < 4.4 && absLat < 2.02) {
         const pushSign = latDiff >= 0 ? 1 : -1;
-        player.pos.addScaledVector(fNow.right, pushSign * (2.05 - absLat + 0.12));
-        player.lateralSpeed += pushSign * 5.2;
-        player.forwardSpeed *= 0.86;
+        player.pos.addScaledVector(fNow.right, pushSign * (2.08 - absLat + 0.16));
+        player.lateralSpeed += pushSign * 7.2;
         if (c.hitCd <= 0) {
-          c.hitCd = 0.8;
+          c.hitCd = 0.85;
+          player.forwardSpeed *= 0.72;
+          player.speedKmh = Math.abs(player.forwardSpeed) * 3.6;
+          this.nearMissCombo = 0;
+          this.nearMissComboTimer = 0;
           if (this.cb.onTrafficCollision) this.cb.onTrafficCollision(c.pos);
         }
       } else if (c.nearMissCd <= 0 && absAlong < 5.5 && absLat >= 2.15 && absLat <= 4.35 && player.speedKmh > 135) {
-        // Thrilling High-Speed NEAR MISS! +N2O Refill!
+        // High-Reward Clean NEAR MISS! Big +28% N2O refill + escalating combo boost!
         c.nearMissCd = 3.5;
-        player.nitro = Math.min(1.0, player.nitro + 0.18);
-        player.totalScore += 150;
-        if (this.cb.onNearMiss) this.cb.onNearMiss(c.pos);
+        this.nearMissCombo = Math.min(5, this.nearMissCombo + 1);
+        this.nearMissComboTimer = 5.0;
+        const n2oGain = Math.min(0.38, 0.28 + (this.nearMissCombo - 1) * 0.025);
+        const pts = 150 * this.nearMissCombo;
+        player.nitro = Math.min(1.0, player.nitro + n2oGain);
+        player.totalScore += pts;
+        if (this.cb.onNearMiss) this.cb.onNearMiss(c.pos, this.nearMissCombo, pts);
       }
     }
   }

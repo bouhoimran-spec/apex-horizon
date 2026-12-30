@@ -279,10 +279,15 @@ class ApexHorizonGame {
         this.camShake = Math.min(1.0, this.camShake + 0.16);
         this.showToast('BOOST PAD! +N2O', '#45f0ff');
       },
-      onWallScrape: (_side, speed) => {
-        this.camShake = Math.max(this.camShake, Math.min(0.42, speed * 0.004));
+      onWallScrape: (side, speed, hardHit = false) => {
+        this.camShake = Math.max(this.camShake, Math.min(hardHit ? 0.52 : 0.40, speed * (hardHit ? 0.007 : 0.004)));
         if (this.taxi) this.taxi.notifyScrape();
-        if (Math.random() < 0.25) {
+        if (hardHit) {
+          this.audio.triggerImpact(0.55, true);
+          this._haptic(26);
+          this._sparkPos.set(side * 1.05, 0.48, 0.1).applyQuaternion(this.physics.worldQuat).add(this.physics.pos);
+          this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 14, this.physics.pos.y + 0.06);
+        } else if (Math.random() < 0.25) {
           this.audio.triggerImpact(0.28, true);
           this._haptic(14);
         }
@@ -391,19 +396,20 @@ class ApexHorizonGame {
 
     // Sparse single-lane highway traffic (6 widely-spaced cars on outer lanes -> always ≥2 clear lanes + NEAR MISS! +N2O)
     this.traffic = new TrafficManager(this.scene, this.track, {
-      onNearMiss: () => {
+      onNearMiss: (_pos, combo = 1, pts = 150) => {
         this.audio.triggerNearMiss();
-        this._haptic(20);
-        this.showToast('NEAR MISS! +N2O', '#45f0ff');
+        this._haptic(22);
+        const label = combo > 1 ? `NEAR MISS ×${combo}! +N2O • +${pts}` : `NEAR MISS! +N2O • +${pts}`;
+        this.showToast(label, '#45f0ff');
       },
       onTrafficCollision: (pos) => {
-        this.camShake = Math.min(1.0, this.camShake + 0.30);
-        this.audio.triggerImpact(0.45, true);
-        this._haptic(26);
+        this.camShake = Math.min(1.0, this.camShake + 0.44);
+        this.audio.triggerImpact(0.62, true);
+        this._haptic(32);
         if (this.taxi) this.taxi.notifyScrape();
         this._sparkPos.copy(pos);
         this._sparkPos.y += 0.48;
-        this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 10, pos.y + 0.05);
+        this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 14, pos.y + 0.05);
       },
     });
 
@@ -1523,15 +1529,15 @@ class ApexHorizonGame {
       const prox = this.police.proximityDanger || 0;
       const bust = this.police.bustProgress || 0;
       if (bustWrap && bustFill) {
-        const showGauge = bust > 0.02 || prox > 0.12;
+        const showGauge = bust > 0.01 || prox > 0.18;
         bustWrap.style.opacity = showGauge ? '1' : '0';
-        bustFill.style.width = `${Math.round(Math.max(bust, prox * 0.85) * 100)}%`;
+        bustFill.style.width = `${Math.round((bust > 0.01 ? bust : prox * 0.45) * 100)}%`;
       }
       if (alertEl) {
         const behindM = Math.max(1, Math.round(Number.isFinite(this.police.behindDistM) ? this.police.behindDistM : this.police.nearestDist));
-        if (bust > 0.05) {
+        if (bust > 0.02) {
           alertEl.style.color = '#ff3848';
-          alertEl.textContent = `BUSTED WARNING! ${Math.round(bust * 100)}%`;
+          alertEl.textContent = `BUSTED DANGER! ${Math.round(bust * 100)}%`;
         } else if (behindM <= 32) {
           alertEl.style.color = Math.floor(this.elapsed * 8) % 2 === 0 ? '#ff4454' : '#4aa8ff';
           alertEl.textContent = `POLICE: ${behindM}M BEHIND`;
