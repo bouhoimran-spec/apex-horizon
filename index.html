@@ -8464,74 +8464,115 @@ class TaxiModeManager {
     this.group.visible = false;
     this.scene.add(this.group);
 
-    // 1. Glowing Ring Beacon (Green for Pickup / Gold for Drop-off)
+    // 1. Sleek VIP Ground Ring + Soft Low Vertical-Fade Rim Halo (height 0.72m <= 0.8m, opacity 0.20 <= 0.22)
     this.ringGroup = new THREE.Group();
+    this.markerColor = new THREE.Color(0x28ff86);
+
+    // Thin outer glowing flat ground ring (0.24m crisp rim)
     this.ringMat = new THREE.MeshBasicMaterial({
-      color: 0x22ff7a,
+      color: this.markerColor.clone(),
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.82,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
     });
-    const outerRing = new THREE.Mesh(new THREE.RingGeometry(3.3, 4.2, 32), this.ringMat);
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(3.48, 3.72, 48), this.ringMat);
     outerRing.rotation.x = -Math.PI * 0.5;
-    outerRing.position.y = 0.12;
+    outerRing.position.y = 0.06;
     this.ringGroup.add(outerRing);
 
-    this.beamMat = new THREE.MeshBasicMaterial({
-      color: 0x22ff7a,
+    // Delicate inner accent hairline ring
+    this.innerRingMat = new THREE.MeshBasicMaterial({
+      color: this.markerColor.clone(),
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.34,
       side: THREE.DoubleSide,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
     });
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.8, 12.0, 24, 1, true), this.beamMat);
-    beam.position.y = 6.0;
-    this.ringGroup.add(beam);
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(2.78, 2.88, 48), this.innerRingMat);
+    innerRing.rotation.x = -Math.PI * 0.5;
+    innerRing.position.y = 0.055;
+    this.ringGroup.add(innerRing);
+
+    // Very soft low fading rim halo (height = 0.72m, smooth vertical alpha fade from 0.20 at base to 0.0 at top)
+    this.haloMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: this.markerColor.clone() },
+        uMaxOpacity: { value: 0.20 },
+      },
+      vertexShader: /* glsl */ `
+        varying float vH;
+        void main() {
+          vH = uv.y;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision mediump float;
+        uniform vec3 uColor;
+        uniform float uMaxOpacity;
+        varying float vH;
+        void main() {
+          float fade = pow(clamp(1.0 - vH, 0.0, 1.0), 2.1);
+          gl_FragColor = vec4(uColor, fade * uMaxOpacity);
+        }
+      `,
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const haloGeo = new THREE.CylinderGeometry(3.62, 3.60, 0.72, 48, 1, true);
+    const halo = new THREE.Mesh(haloGeo, this.haloMat);
+    halo.position.y = 0.38;
+    this.ringGroup.add(halo);
+
+    // 2. Compact Floating Minimal Pin Arrow hovering cleanly above the ground ring (never blocks road or scenery)
+    this.pinGroup = new THREE.Group();
+    this.pinMat = new THREE.MeshStandardMaterial({
+      color: this.markerColor.clone(),
+      emissive: this.markerColor.clone(),
+      emissiveIntensity: 1.55,
+      roughness: 0.22,
+      metalness: 0.65,
+      transparent: true,
+      opacity: 0.92,
+    });
+    // Slim minimal downward pointer cone + delicate top halo ring
+    const pinTip = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.62, 16), this.pinMat);
+    pinTip.rotation.x = Math.PI; // points cleanly downward toward the ring center
+    pinTip.position.y = 0.0;
+    this.pinGroup.add(pinTip);
+
+    const pinCap = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.045, 10, 24), this.pinMat);
+    pinCap.position.y = 0.56;
+    this.pinGroup.add(pinCap);
+
+    this.pinGroup.position.y = 2.05;
+    this.ringGroup.add(this.pinGroup);
+
     this.group.add(this.ringGroup);
+  }
 
-    // 2. Stylized Animated Waving Passenger standing beside curb in pickup phase
-    this.passenger = new THREE.Group();
-    const coatMat = new THREE.MeshStandardMaterial({ color: 0xf4c430, roughness: 0.55 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1a2230, roughness: 0.8 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xf0c29c, roughness: 0.65 });
+  _applyMarkerColor(hex) {
+    this.markerColor.setHex(hex);
+    this.ringMat.color.setHex(hex);
+    this.innerRingMat.color.setHex(hex);
+    this.haloMat.uniforms.uColor.value.setHex(hex);
+    this.pinMat.color.setHex(hex);
+    this.pinMat.emissive.setHex(hex);
+  }
 
-    const legs = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.78, 0.26), pantsMat);
-    legs.position.y = 0.39;
-    this.passenger.add(legs);
-
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.62, 0.28), coatMat);
-    torso.position.y = 1.08;
-    this.passenger.add(torso);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 10), skinMat);
-    head.position.y = 1.56;
-    this.passenger.add(head);
-
-    this.waveArm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.58, 0.14), coatMat);
-    this.waveArm.position.set(0.34, 1.48, 0);
-    this.passenger.add(this.waveArm);
-    this.group.add(this.passenger);
-
-    // 3. Sleek Floating 3D Golden Guidance Arrow hovering high above car roof pointing cleanly to target!
-    this.arrowGroup = new THREE.Group();
-    const arrowMat = new THREE.MeshStandardMaterial({
-      color: 0xffd24d,
-      emissive: 0xffa812,
-      emissiveIntensity: 1.85,
-      roughness: 0.2,
-      metalness: 0.75,
-    });
-    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.62), arrowMat);
-    shaft.position.z = 0.22;
-    this.arrowGroup.add(shaft);
-
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.56, 3), arrowMat);
-    tip.rotation.x = -Math.PI * 0.5;
-    tip.scale.set(1.15, 1.0, 0.48);
-    tip.position.z = -0.34;
-    this.arrowGroup.add(tip);
-    this.group.add(this.arrowGroup);
+  _placeMarkerOnRoad(u, lat) {
+    const s = u * this.track.totalLength;
+    this.targetPos.copy(this.track.getTrackPoint(s, lat));
+    const norm = this.track.getTrackNormal(s, lat);
+    this.ringGroup.position.copy(this.targetPos);
+    this.ringGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), norm);
   }
 
   setModeActive(isTaxi, playerU = 0.004) {
@@ -8560,20 +8601,8 @@ class TaxiModeManager {
     this.targetLat = (Math.floor(aheadU * 10) % 2 === 0) ? -5.8 : 5.8;
     this.targetLandmark = this._nearestLandmark(aheadU);
 
-    const s = this.targetU * this.track.totalLength;
-    const f = this.track.getFrameAtU(this.targetU);
-    this.targetPos.copy(this.track.getTrackPoint(s, this.targetLat));
-
-    this.ringMat.color.setHex(0x22ff7a);
-    this.beamMat.color.setHex(0x22ff7a);
-    this.ringGroup.position.copy(this.targetPos);
-
-    // Place waving passenger right beside the curb next to pickup ring
-    const sideSign = this.targetLat >= 0 ? 1 : -1;
-    const paxPos = this.track.getTrackPoint(s, sideSign * (this.track.halfWidth - 0.5));
-    this.passenger.position.copy(paxPos);
-    this.passenger.lookAt(this.targetPos.x, paxPos.y, this.targetPos.z);
-    this.passenger.visible = true;
+    this._applyMarkerColor(0x28ff86);
+    this._placeMarkerOnRoad(this.targetU, this.targetLat);
   }
 
   _spawnDropoff(playerU) {
@@ -8581,7 +8610,7 @@ class TaxiModeManager {
     this.timer = 22.0;
     this.tripBonus = 0;
 
-    // Pick the next landmark 0.16..0.38 ahead along the loop so 22s is exciting & fair
+    // Pick the next landmark 0.14..0.38 ahead along the loop so 22s is exciting & fair
     let chosen = TAXI_LANDMARKS[0];
     let bestDu = 99;
     for (const lm of TAXI_LANDMARKS) {
@@ -8595,13 +8624,8 @@ class TaxiModeManager {
     this.targetU = chosen.u;
     this.targetLat = chosen.lat;
 
-    const s = this.targetU * this.track.totalLength;
-    this.targetPos.copy(this.track.getTrackPoint(s, this.targetLat));
-
-    this.ringMat.color.setHex(0xffc938);
-    this.beamMat.color.setHex(0xffc938);
-    this.ringGroup.position.copy(this.targetPos);
-    this.passenger.visible = false;
+    this._applyMarkerColor(0xffcf46);
+    this._placeMarkerOnRoad(this.targetU, this.targetLat);
   }
 
   _nearestLandmark(u) {
@@ -8623,22 +8647,14 @@ class TaxiModeManager {
     const clampedDt = Math.min(dt, 0.05);
     this.clock += clampedDt;
 
-    // Animate glowing ring pulse & waving passenger
-    const pulse = 1.0 + Math.sin(this.clock * 4.5) * 0.08;
+    // Gentle subtle pulse on the ground ring + calm bob/spin on the compact pin above it
+    const pulse = 1.0 + Math.sin(this.clock * 3.6) * 0.035;
     this.ringGroup.scale.set(pulse, 1.0, pulse);
-    if (this.passenger.visible) {
-      this.waveArm.rotation.z = -0.35 + Math.sin(this.clock * 9.5) * 0.65;
-    }
+    this.pinGroup.position.y = 2.05 + Math.sin(this.clock * 3.4) * 0.22;
+    this.pinGroup.rotation.y = this.clock * 1.4;
 
-    // Floating 3D golden guidance arrow hovering cleanly above player car roof pointing to pickup/drop-off
-    this.arrowGroup.position.set(
-      player.pos.x,
-      player.pos.y + 2.85 + Math.sin(this.clock * 5.0) * 0.10,
-      player.pos.z
-    );
     const dx = this.targetPos.x - player.pos.x;
     const dz = this.targetPos.z - player.pos.z;
-    this.arrowGroup.rotation.y = Math.atan2(-dx, -dz);
 
     // Distance along track or direct
     const directDist = Math.hypot(dx, dz);
