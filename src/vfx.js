@@ -183,10 +183,10 @@ const COMPOSITE_FRAG = /* glsl */ `
     color *= uExposure;
     color = acesToneMap(color);
 
-    // 6. Subtle Cinema Vignette (+ red pulse when police bust meter climbs)
+    // 6. Subtle Cinema Vignette (<= 18% darkening strictly at extreme corners + red pulse on police bust)
     vec2 vigUv = (vUv - 0.5) * 2.0;
-    float vig = 1.0 - dot(vigUv, vigUv) * 0.16;
-    color *= clamp(vig, 0.65, 1.0);
+    float vig = 1.0 - smoothstep(0.35, 1.42, length(vigUv)) * 0.17;
+    color *= vig;
 
     if (uBustRed > 0.01) {
       float edge = smoothstep(0.35, 1.15, length(vigUv));

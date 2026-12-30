@@ -1708,6 +1708,44 @@ export class CoastalTrack {
     this.lampConeInst.frustumCulled = false;
     this.group.add(this.lampConeInst);
 
+    // Lightweight photographic optical halation halos around every LED streetlamp (soft Fresnel falloff, zero hard edges!)
+    this.lampHaloMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffc66c) },
+        uOpacity: { value: 0.36 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vNormV;
+        varying vec3 vViewDir;
+        void main() {
+          vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          vNormV = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision mediump float;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec3 vNormV;
+        varying vec3 vViewDir;
+        void main() {
+          float c = max(0.0, dot(normalize(vNormV), normalize(vViewDir)));
+          float glow = pow(c, 4.2);
+          gl_FragColor = vec4(uColor, glow * uOpacity);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const haloGeo = new THREE.SphereGeometry(2.15, 12, 10);
+    this.lampHaloInst = new THREE.InstancedMesh(haloGeo, this.lampHaloMat, bulbMatrices.length);
+    bulbMatrices.forEach((m, i) => this.lampHaloInst.setMatrixAt(i, m));
+    this.lampHaloInst.frustumCulled = false;
+    this.group.add(this.lampHaloInst);
+
     // Overhead Highway Gantry Signs aligned directly before Bridge & Hollow Tunnel portals
     const gantries = [
       { u: 0.175, title: 'BAY BRIDGE', sub: 'COASTAL EXPRESSWAY ↗' },
@@ -1823,18 +1861,24 @@ export class CoastalTrack {
     }
 
     if (this.lampConeMat && this.lampConeInst) {
-      const coneVis = Math.max(0, nightFactor * 0.13 + sunsetFactor * 0.06) * (isRain ? 1.42 : (isSnow ? 1.32 : (isVolcano ? 1.22 : 1.0)));
+      const coneVis = Math.max(0, nightFactor * 0.145 + sunsetFactor * 0.065) * (isRain ? 1.45 : (isSnow ? 1.34 : (isVolcano ? 1.24 : 1.0)));
       this.lampConeInst.visible = coneVis > 0.008;
       this.lampConeMat.uniforms.uOpacity.value = coneVis;
       if (isVolcano) {
-        this.lampConeMat.uniforms.uColor.value.setHex(0xff9642);
+        this.lampConeMat.uniforms.uColor.value.setHex(0xff8c38);
       } else if (isSnow) {
         this.lampConeMat.uniforms.uColor.value.setHex(0xd6ecff);
       } else if (isRain) {
-        this.lampConeMat.uniforms.uColor.value.setHex(0xffe0a8);
+        this.lampConeMat.uniforms.uColor.value.setHex(0xffd690);
       } else {
-        this.lampConeMat.uniforms.uColor.value.setHex(0xffd68c);
+        this.lampConeMat.uniforms.uColor.value.setHex(0xffc872);
       }
+    }
+    if (this.lampHaloMat && this.lampHaloInst) {
+      const haloVis = Math.max(0, nightFactor * 0.42 + sunsetFactor * 0.18) * (isRain ? 1.25 : (isSnow ? 1.15 : 1.0));
+      this.lampHaloInst.visible = haloVis > 0.02;
+      this.lampHaloMat.uniforms.uOpacity.value = Math.min(0.58, haloVis);
+      this.lampHaloMat.uniforms.uColor.value.setHex(isVolcano ? 0xff782c : (isSnow ? 0xd2ecff : 0xffc66c));
     }
 
     if (this.boostPadMat) {

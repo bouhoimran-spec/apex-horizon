@@ -461,17 +461,31 @@ export class HyperSupercar {
 
     this.carbonTex = getCarbonTextures().map;
 
-    // Materials (clearcoat: 1.0, clearcoatRoughness: 0.05, metalness: 0.92 for razor-crisp PMREM reflections)
+    // Materials (clearcoat: 1.0, clearcoatRoughness: 0.05, metalness: 0.92 + crisp Fresnel edge rim-light!)
     this.paintMaterial = new THREE.MeshPhysicalMaterial({
       color: 0xdba334,
       metalness: 0.92,
       roughness: 0.11,
       clearcoat: 1.0,
       clearcoatRoughness: 0.05,
+      sheen: 0.42,
+      sheenRoughness: 0.26,
+      sheenColor: new THREE.Color(0xd2e8ff),
       iridescence: 0.48,
       iridescenceIOR: 1.40,
-      envMapIntensity: 2.35,
+      envMapIntensity: 2.45,
     });
+    this.paintMaterial.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `
+          float rimNdotV = max(dot(normalize(vNormal), normalize(vViewPosition)), 0.0);
+          float rimFresnel = pow(1.0 - rimNdotV, 3.4);
+          gl_FragColor.rgb += vec3(0.42, 0.56, 0.78) * rimFresnel * 0.36;
+          #include <dithering_fragment>
+        `
+      );
+    };
 
     this.carbonMaterial = new THREE.MeshPhysicalMaterial({
       map: this.carbonTex,
@@ -963,16 +977,16 @@ export class HyperSupercar {
       this.chassis.add(lowerBlade);
     }
 
-    // Subtle additive light-bar bloom halo strip (clean horizontal crimson glow without center hotspot)
+    // Subtle additive ruby-red light-bar optical halation flare (crisp horizontal cinema lens glare)
     this.tailHaloMat = new THREE.MeshBasicMaterial({
       map: getGlowTexture(),
-      color: 0xcc0a16,
+      color: 0xff1628,
       transparent: true,
-      opacity: 0.18,
+      opacity: 0.28,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const tailHalo = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.24), this.tailHaloMat);
+    const tailHalo = new THREE.Mesh(new THREE.PlaneGeometry(2.65, 0.26), this.tailHaloMat);
     tailHalo.position.set(0, 0.60, 2.30);
     this.chassis.add(tailHalo);
 
