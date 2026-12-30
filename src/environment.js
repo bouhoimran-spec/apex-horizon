@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 
-// Procedural Building Facade Texture Pair (Day Albedo + Night Illuminated Windows)
+// 1. High-Res Procedural Glass Curtain-Wall Skyscraper Textures
+// Returns { dayTex, nightTex, roughTex, metalTex } with structural mullions, recessed reflective glass,
+// varied warm/cool interior offices & apartments (no repetitive flat yellow blocks), and lit storefronts.
 function createBuildingTextures(variant = 0) {
-  const w = 256;
-  const h = 512;
+  const w = 512;
+  const h = 1024;
 
   const dayCanvas = document.createElement('canvas');
   dayCanvas.width = w;
@@ -15,92 +17,424 @@ function createBuildingTextures(variant = 0) {
   nightCanvas.height = h;
   const nctx = nightCanvas.getContext('2d');
 
-  const baseColors = ['#2d3644', '#39404a', '#263240', '#3d3935'];
-  const glassColors = ['#4b6a88', '#3e5770', '#54738e', '#4c5e72'];
-  dctx.fillStyle = baseColors[variant % baseColors.length];
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rctx = roughCanvas.getContext('2d');
+
+  const metalCanvas = document.createElement('canvas');
+  metalCanvas.width = w;
+  metalCanvas.height = h;
+  const mctx = metalCanvas.getContext('2d');
+
+  // Structural concrete / dark anodized aluminum mullion frame base
+  const frameColors = ['#1b222c', '#232933', '#192330', '#272524'];
+  const glassTops = ['#243b52', '#1f3348', '#29445e', '#263646'];
+  const glassBots = ['#0e1824', '#0c1520', '#12202e', '#111924'];
+
+  dctx.fillStyle = frameColors[variant % frameColors.length];
   dctx.fillRect(0, 0, w, h);
 
   nctx.fillStyle = '#000000';
   nctx.fillRect(0, 0, w, h);
 
+  // Matte concrete/anodized mullions (roughness ~0.78, metalness ~0.22)
+  rctx.fillStyle = 'rgb(200,200,200)';
+  rctx.fillRect(0, 0, w, h);
+  mctx.fillStyle = 'rgb(56,56,56)';
+  mctx.fillRect(0, 0, w, h);
+
   const cols = variant % 2 === 0 ? 8 : 6;
-  const rows = 24;
-  const padX = 5;
-  const padY = 5;
+  const rows = 28;
   const cellW = w / cols;
   const cellH = h / rows;
+  const padX = variant % 2 === 0 ? 6 : 8;
+  const padY = 6;
 
-  const winPalettes = [
-    '#ffe0a3', // warm residential amber
-    '#fff2d6', // soft warm white
-    '#b8e4ff', // cool office cyan-white
-    '#ffd178', // golden penthouse
-    '#9bd5ff', // modern glass blue
-  ];
+  // Realistic varied architectural interior lighting (warm tungsten, soft neutral, cool daylight office)
+  const warmRooms = ['#ffd79c', '#ffcb80', '#ffe7bd', '#f4be72'];
+  const coolRooms = ['#b8dcff', '#d4ecff', '#9ec8f2', '#e8f4ff'];
 
-  // Deterministic pseudo-random per variant
-  let seed = 1337 + variant * 7919;
+  let seed = 2029 + variant * 9157;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
 
   for (let r = 0; r < rows; r++) {
-    // Horizontal concrete slab / balcony shadow line
-    dctx.fillStyle = 'rgba(15, 20, 28, 0.45)';
-    dctx.fillRect(0, r * cellH, w, 3);
+    const y0 = r * cellH;
+    const isGroundFloor = r >= rows - 2;
+    const isMechanicalFloor = r === 9 || r === 19;
 
-    const floorLitProb = r < 2 ? 0.85 : (rand() > 0.25 ? 0.58 : 0.18);
+    // Horizontal structural floor spandrel beam + shadow reveal
+    dctx.fillStyle = '#12161d';
+    dctx.fillRect(0, y0, w, 5);
+    dctx.fillStyle = 'rgba(210, 224, 240, 0.14)';
+    dctx.fillRect(0, y0 + 5, w, 2);
+
+    if (isMechanicalFloor) {
+      // Recessed louvered mechanical penthouse band
+      dctx.fillStyle = '#151b24';
+      dctx.fillRect(0, y0 + 7, w, cellH - 8);
+      for (let ly = y0 + 10; ly < y0 + cellH - 4; ly += 4) {
+        dctx.fillStyle = 'rgba(0,0,0,0.45)';
+        dctx.fillRect(0, ly, w, 2);
+      }
+      continue;
+    }
+
+    // Organic floor occupancy (some office floors lit in clusters, many dark reflective glass)
+    const floorCluster = rand();
+    const floorLitProb = isGroundFloor ? 0.92 : (floorCluster > 0.68 ? 0.52 : (floorCluster > 0.3 ? 0.24 : 0.08));
+    const floorCoolBias = rand() > 0.45;
+
     for (let c = 0; c < cols; c++) {
       const x = c * cellW + padX;
-      const y = r * cellH + padY;
+      const y = y0 + padY;
       const ww = cellW - padX * 2;
       const wh = cellH - padY * 2;
 
-      // Daytime reflective architectural glass
+      // Recessed dark window reveal shadow
+      dctx.fillStyle = '#090d14';
+      dctx.fillRect(x - 2, y - 2, ww + 4, wh + 4);
+
+      // Glossy architectural glass curtain pane (metalness 0.88, roughness 0.10)
       const grad = dctx.createLinearGradient(x, y, x, y + wh);
-      grad.addColorStop(0, glassColors[variant % glassColors.length]);
-      grad.addColorStop(1, '#1d2b3a');
+      grad.addColorStop(0, glassTops[variant % glassTops.length]);
+      grad.addColorStop(1, glassBots[variant % glassBots.length]);
       dctx.fillStyle = grad;
       dctx.fillRect(x, y, ww, wh);
 
-      // Subtle balcony rail highlight
-      if (variant % 2 === 1) {
-        dctx.fillStyle = 'rgba(210, 222, 236, 0.28)';
-        dctx.fillRect(x - 1, y + wh - 3, ww + 2, 2);
-      }
+      // Crisp specular glass reflection diagonal hint
+      dctx.fillStyle = 'rgba(180, 215, 250, 0.07)';
+      dctx.fillRect(x, y, ww, wh * 0.35);
 
-      // Nighttime lit window
+      // Roughness 0.10 (26/255) & Metalness 0.88 (224/255) on glass pane
+      rctx.fillStyle = 'rgb(26,26,26)';
+      rctx.fillRect(x, y, ww, wh);
+      mctx.fillStyle = 'rgb(224,224,224)';
+      mctx.fillRect(x, y, ww, wh);
+
+      // Center vertical thin window mullion bar
+      dctx.fillStyle = frameColors[variant % frameColors.length];
+      dctx.fillRect(x + ww * 0.5 - 1.2, y, 2.4, wh);
+      rctx.fillStyle = 'rgb(190,190,190)';
+      rctx.fillRect(x + ww * 0.5 - 1.2, y, 2.4, wh);
+      mctx.fillStyle = 'rgb(70,70,70)';
+      mctx.fillRect(x + ww * 0.5 - 1.2, y, 2.4, wh);
+
+      // Ground-floor illuminated storefronts OR organic interior rooms at night
       if (rand() < floorLitProb) {
-        const col = winPalettes[Math.floor(rand() * winPalettes.length)];
-        const alpha = 0.55 + rand() * 0.45;
-        nctx.fillStyle = col;
-        nctx.globalAlpha = alpha;
+        const pal = isGroundFloor ? warmRooms : (floorCoolBias ? coolRooms : warmRooms);
+        const col = pal[Math.floor(rand() * pal.length)];
+        const intensity = isGroundFloor ? 0.88 : (0.38 + rand() * 0.56);
+
+        // Interior room lighting gradient (brighter near ceiling fixture, dimmer near floor)
+        const roomGrad = nctx.createLinearGradient(x, y, x, y + wh);
+        roomGrad.addColorStop(0, col);
+        roomGrad.addColorStop(0.55, col);
+        roomGrad.addColorStop(1, '#1c1814');
+
+        nctx.save();
+        nctx.globalAlpha = intensity;
+        nctx.fillStyle = roomGrad;
         nctx.fillRect(x + 1, y + 1, ww - 2, wh - 2);
-        // Subtle interior ceiling blind band
+
+        // Subtle interior blinds / desk silhouette / vertical mullion mask
         nctx.fillStyle = '#000000';
-        nctx.globalAlpha = 0.22;
-        nctx.fillRect(x + 1, y + 1, ww - 2, wh * 0.28);
-        nctx.globalAlpha = 1.0;
+        nctx.globalAlpha = 0.82;
+        nctx.fillRect(x + ww * 0.5 - 1.2, y, 2.4, wh);
+        if (!isGroundFloor && rand() > 0.45) {
+          const blindFrac = 0.18 + rand() * 0.25;
+          nctx.globalAlpha = 0.58;
+          nctx.fillRect(x + 1, y + 1, ww - 2, wh * blindFrac);
+        }
+        if (!isGroundFloor && rand() > 0.5) {
+          // Subtle lower furniture/sill shadow
+          nctx.globalAlpha = 0.45;
+          nctx.fillRect(x + 1, y + wh * 0.72, ww - 2, wh * 0.28);
+        }
+        nctx.restore();
       }
     }
   }
 
-  const dayTex = new THREE.CanvasTexture(dayCanvas);
-  dayTex.colorSpace = THREE.SRGBColorSpace;
-  dayTex.wrapS = THREE.RepeatWrapping;
-  dayTex.wrapT = THREE.RepeatWrapping;
-  dayTex.anisotropy = 4;
+  const wrapSetup = (tex, isSRGB = false) => {
+    if (isSRGB) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    return tex;
+  };
 
-  const nightTex = new THREE.CanvasTexture(nightCanvas);
-  nightTex.colorSpace = THREE.SRGBColorSpace;
-  nightTex.wrapS = THREE.RepeatWrapping;
-  nightTex.wrapT = THREE.RepeatWrapping;
-
-  return { dayTex, nightTex };
+  return {
+    dayTex: wrapSetup(new THREE.CanvasTexture(dayCanvas), true),
+    nightTex: wrapSetup(new THREE.CanvasTexture(nightCanvas), true),
+    roughTex: wrapSetup(new THREE.CanvasTexture(roughCanvas), false),
+    metalTex: wrapSetup(new THREE.CanvasTexture(metalCanvas), false),
+  };
 }
 
-// Sky Dome GLSL Shader: Atmospheric scattering + Bright Sun + God Rays + Twinkling Stars + Flowing Aurora Borealis
+// 2. High-Res Procedural Palm Bark Textures (albedoMap + normalMap + roughnessMap)
+function createPalmBarkTextures() {
+  const w = 256;
+  const h = 512;
+  const aCan = document.createElement('canvas');
+  aCan.width = w; aCan.height = h;
+  const actx = aCan.getContext('2d');
+
+  const rCan = document.createElement('canvas');
+  rCan.width = w; rCan.height = h;
+  const rctx = rCan.getContext('2d');
+
+  const nCan = document.createElement('canvas');
+  nCan.width = w; nCan.height = h;
+  const nctx = nCan.getContext('2d');
+
+  const hField = new Float32Array(w * h);
+  const aimg = actx.createImageData(w, h);
+  const rimg = rctx.createImageData(w, h);
+
+  const rings = 22;
+  const ringH = h / rings;
+  for (let y = 0; y < h; y++) {
+    const ringPhase = (y % ringH) / ringH;
+    // Overlapping diamond leaf-scar ring profile
+    const ridge = Math.pow(Math.sin(ringPhase * Math.PI), 0.7) * 0.65 + (ringPhase < 0.14 ? -0.45 : 0.1);
+    for (let x = 0; x < w; x++) {
+      const fiber = Math.sin(x * 0.35 + y * 0.08) * 0.18 + Math.sin(x * 0.9 - y * 0.04) * 0.1;
+      const hv = ridge + fiber;
+      hField[y * w + x] = hv;
+
+      const shade = Math.max(0, Math.min(1, 0.55 + hv * 0.35));
+      const idx = (y * w + x) * 4;
+      aimg.data[idx] = Math.round(72 + shade * 46);
+      aimg.data[idx + 1] = Math.round(58 + shade * 38);
+      aimg.data[idx + 2] = Math.round(44 + shade * 28);
+      aimg.data[idx + 3] = 255;
+
+      const rough = Math.round(190 + (1 - shade) * 58);
+      rimg.data[idx] = rough;
+      rimg.data[idx + 1] = rough;
+      rimg.data[idx + 2] = rough;
+      rimg.data[idx + 3] = 255;
+    }
+  }
+  actx.putImageData(aimg, 0, 0);
+  rctx.putImageData(rimg, 0, 0);
+
+  // Sobel normal map from heightfield
+  const nimg = nctx.createImageData(w, h);
+  const strength = 2.4;
+  for (let y = 0; y < h; y++) {
+    const ym = (y - 1 + h) % h;
+    const yp = (y + 1) % h;
+    for (let x = 0; x < w; x++) {
+      const xm = (x - 1 + w) % w;
+      const xp = (x + 1) % w;
+      const dx = (hField[y * w + xp] - hField[y * w + xm]) * strength;
+      const dy = (hField[yp * w + x] - hField[ym * w + x]) * strength;
+      const inv = 1.0 / Math.sqrt(dx * dx + dy * dy + 1.0);
+      const idx = (y * w + x) * 4;
+      nimg.data[idx] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+      nimg.data[idx + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+      nimg.data[idx + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      nimg.data[idx + 3] = 255;
+    }
+  }
+  nctx.putImageData(nimg, 0, 0);
+
+  const albedo = new THREE.CanvasTexture(aCan);
+  albedo.colorSpace = THREE.SRGBColorSpace;
+  albedo.wrapS = albedo.wrapT = THREE.RepeatWrapping;
+
+  const normal = new THREE.CanvasTexture(nCan);
+  normal.wrapS = normal.wrapT = THREE.RepeatWrapping;
+
+  const roughness = new THREE.CanvasTexture(rCan);
+  roughness.wrapS = roughness.wrapT = THREE.RepeatWrapping;
+
+  return { albedo, normal, roughness };
+}
+
+// 3. High-Res Procedural Feathered Palm Frond Alpha-Cutout Texture (256x512)
+function createPalmFrondTexture() {
+  const w = 256;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+
+  // Central woody rachis / midrib stem tapering from base (y=h) to tip (y=0)
+  const stemGrad = ctx.createLinearGradient(0, h, 0, 0);
+  stemGrad.addColorStop(0, '#5a6b32');
+  stemGrad.addColorStop(0.5, '#3b6d34');
+  stemGrad.addColorStop(1, '#2d5c2b');
+  ctx.strokeStyle = stemGrad;
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.5, h - 4);
+  ctx.lineTo(w * 0.5, 16);
+  ctx.stroke();
+
+  // 28 pairs of arched feathered palm leaflets radiating along the rachis
+  const pairs = 28;
+  for (let i = 0; i < pairs; i++) {
+    const t = i / (pairs - 1); // 0 = base, 1 = tip
+    const y = h - 28 - t * (h - 46);
+    // Natural teardrop frond silhouette envelope
+    const env = Math.sin(Math.pow(t, 0.72) * Math.PI);
+    const len = 18 + env * 108;
+    const sweepUp = 26 + (1 - t) * 28;
+    const leafletW = 4.2 + env * 4.5;
+
+    for (const side of [-1, 1]) {
+      const tipX = w * 0.5 + side * len;
+      const tipY = y - sweepUp;
+      const ctrlX = w * 0.5 + side * (len * 0.56);
+      const ctrlY = y - sweepUp * 0.72;
+
+      // Subtle color variation per leaflet for photorealistic canopy depth
+      const gShift = ((i * 19 + (side > 0 ? 7 : 0)) % 24) - 12;
+      const rCol = Math.max(12, Math.min(85, 28 + Math.round(t * 16) + gShift * 0.3));
+      const gCol = Math.max(48, Math.min(155, 92 + Math.round(env * 28) + gShift));
+      const bCol = Math.max(16, Math.min(68, 34 + Math.round(t * 10)));
+
+      const lfGrad = ctx.createLinearGradient(w * 0.5, y, tipX, tipY);
+      lfGrad.addColorStop(0, `rgb(${Math.round(rCol * 0.8)},${Math.round(gCol * 0.85)},${Math.round(bCol * 0.8)})`);
+      lfGrad.addColorStop(0.6, `rgb(${Math.round(rCol)},${Math.round(gCol)},${Math.round(bCol)})`);
+      lfGrad.addColorStop(1, `rgb(${Math.round(rCol * 1.15)},${Math.round(gCol * 1.12)},${Math.round(bCol * 0.9)})`);
+
+      ctx.fillStyle = lfGrad;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.5, y + leafletW * 0.45);
+      ctx.quadraticCurveTo(ctrlX, ctrlY + leafletW * 0.42, tipX, tipY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY - leafletW * 0.55, w * 0.5, y - leafletW * 0.45);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+// Curved multi-segment ringed palm trunk BufferGeometry (base at y=0, crown at y=9.4)
+function createCurvedPalmTrunkGeo() {
+  const segsY = 10;
+  const segsR = 7;
+  const height = 9.4;
+  const pos = [];
+  const norm = [];
+  const uv = [];
+  const idx = [];
+
+  for (let iy = 0; iy <= segsY; iy++) {
+    const t = iy / segsY;
+    const y = t * height;
+    // Graceful coastal lean S-curve
+    const curveX = Math.sin(t * Math.PI * 0.82) * 0.85 + t * 0.35;
+    const curveZ = Math.sin(t * Math.PI * 0.6) * 0.25;
+    // Subtle ring flare + organic taper from flared root base to crownshaft
+    const ringBump = 1.0 + Math.sin(t * Math.PI * 18) * 0.045;
+    const radius = (0.36 * Math.pow(1 - t, 1.3) + 0.14 + (t < 0.12 ? (0.12 - t) * 0.9 : 0)) * ringBump;
+
+    for (let ir = 0; ir <= segsR; ir++) {
+      const a = (ir / segsR) * Math.PI * 2;
+      const cx = Math.cos(a);
+      const cz = Math.sin(a);
+      pos.push(curveX + cx * radius, y, curveZ + cz * radius);
+      norm.push(cx, 0.12, cz);
+      uv.push(ir / segsR, t * 2.2);
+    }
+  }
+
+  const stride = segsR + 1;
+  for (let iy = 0; iy < segsY; iy++) {
+    for (let ir = 0; ir < segsR; ir++) {
+      const a = iy * stride + ir;
+      const b = a + stride;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return { geo, crownOffset: new THREE.Vector3(Math.sin(Math.PI * 0.82) * 0.85 + 0.35, height - 0.15, Math.sin(Math.PI * 0.6) * 0.25) };
+}
+
+// Arched multi-segment feathered palm frond geometry (origin at stem attachment, arching outward +Z & drooping)
+function createArchedFrondGeo() {
+  const segsZ = 7;
+  const length = 4.2;
+  const halfW = 1.15;
+  const pos = [];
+  const uv = [];
+  const idx = [];
+
+  for (let iz = 0; iz <= segsZ; iz++) {
+    const t = iz / segsZ;
+    const z = t * length;
+    // Graceful parabolic arch rising then drooping at tip
+    const archY = Math.sin(t * Math.PI * 0.72) * 0.85 - t * t * 1.45;
+    const v = 1.0 - t; // base at v=0 (bottom of canvas), tip at v=1 -> flip so tip is top (v=1)
+    // 3 vertices across width (left edge, center midrib raised, right edge) for realistic 3D V-fold!
+    const wHere = halfW * (0.65 + 0.35 * Math.sin(t * Math.PI));
+    pos.push(-wHere, archY - 0.16, z);
+    uv.push(0.0, 1.0 - v);
+
+    pos.push(0.0, archY + 0.08, z);
+    uv.push(0.5, 1.0 - v);
+
+    pos.push(wHere, archY - 0.16, z);
+    uv.push(1.0, 1.0 - v);
+  }
+
+  for (let iz = 0; iz < segsZ; iz++) {
+    const b = iz * 3;
+    const n = b + 3;
+    idx.push(b, n, b + 1, b + 1, n, n + 1);
+    idx.push(b + 1, n + 1, b + 2, b + 2, n + 1, n + 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Soft circular particle texture (snowflakes / embers / ash plumes)
+function createSoftDiscTexture(innerCol = 'rgba(255,255,255,1)', outerCol = 'rgba(255,255,255,0)') {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+  g.addColorStop(0, innerCol);
+  g.addColorStop(0.5, innerCol.replace(/[\d.]+\)$/, '0.45)'));
+  g.addColorStop(1, outerCol);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+// 4. Sky Dome GLSL Shader:
+// - NIGHT (Default): Zero-Light-Pollution obsidian navy-black starry sky, sharp stars, Milky Way, glowing moon (NO green aurora!)
+// - RAIN: Dark stormy clouds + distant lightning flashes
+// - SNOW: Crisp icy starry sky + subtle realistic Aurora Borealis
+// - VOLCANO: Fiery crimson-ash volcanic sky dome with glowing magma horizon & swirling ash clouds
+// - AUTO 24H: Smooth Sunrise -> Day -> Sunset -> Starry Night
 const SKY_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldDir;
   void main() {
@@ -120,6 +454,11 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uDayFactor;
   uniform float uSunsetFactor;
   uniform float uNightFactor;
+  uniform float uAuroraStrength;
+  uniform float uRainFactor;
+  uniform float uSnowFactor;
+  uniform float uVolcanoFactor;
+  uniform float uLightning;
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -162,7 +501,6 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     return v;
   }
 
-  // Crisp, distortion-free 3D directional star layer (works uniformly across whole dome)
   vec3 starLayer(vec3 dir, float scale, float densityThresh, float sizeFactor, float t) {
     vec3 p = dir * scale;
     vec3 id = floor(p);
@@ -179,11 +517,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float radius = mix(0.055, 0.145, pow(mag, 1.8)) * sizeFactor;
     float core = smoothstep(radius, 0.0, d);
     float pinpoint = exp(-d * d / max(0.00015, radius * radius * 0.16));
+    float twinkle = 0.68 + 0.32 * sin(t * (2.0 + mag * 5.2) + rnd * 94.2);
 
-    // Natural atmospheric scintillation twinkle
-    float twinkle = 0.65 + 0.35 * sin(t * (2.0 + mag * 5.2) + rnd * 94.2);
-
-    // Realistic stellar blackbody temperatures (blue-white, pure white, pale gold, soft amber)
     float temp = fract(rnd * 71.37);
     vec3 col = temp < 0.35
       ? mix(vec3(0.68, 0.84, 1.0), vec3(0.95, 0.98, 1.0), temp / 0.35)
@@ -191,7 +526,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
         ? mix(vec3(0.95, 0.98, 1.0), vec3(1.0, 0.94, 0.80), (temp - 0.35) / 0.43)
         : mix(vec3(1.0, 0.92, 0.75), vec3(1.0, 0.76, 0.52), (temp - 0.78) / 0.22));
 
-    float intensity = (core * 0.75 + pinpoint * 1.45) * (0.45 + 1.55 * pow(mag, 1.5)) * twinkle;
+    float intensity = (core * 0.78 + pinpoint * 1.5) * (0.45 + 1.6 * pow(mag, 1.5)) * twinkle;
     return col * intensity;
   }
 
@@ -200,61 +535,76 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float elev = clamp(dir.y, -0.2, 1.0);
     float horizonMix = pow(1.0 - max(elev, 0.0), 3.2);
 
-    // Day sky colors (crisp Mediterranean coastal azure)
+    // Day sky
     vec3 dayZenith = vec3(0.07, 0.32, 0.78);
     vec3 dayHorizon = vec3(0.54, 0.80, 0.98);
     vec3 dayCol = mix(dayZenith, dayHorizon, horizonMix);
 
-    // Sunset / Dawn sky colors
+    // Sunset / Dawn sky
     vec3 sunZenith = vec3(0.09, 0.12, 0.30);
     vec3 sunMid = vec3(0.56, 0.26, 0.34);
     vec3 sunHorizon = vec3(1.05, 0.46, 0.16);
     vec3 sunsetCol = mix(sunZenith, sunMid, pow(1.0 - max(elev, 0.0), 1.6));
     sunsetCol = mix(sunsetCol, sunHorizon, pow(1.0 - max(elev, 0.0), 4.6));
 
-    // Natural ZERO-LIGHT-POLLUTION Night Sky: deep obsidian-indigo all the way down to the horizon!
-    vec3 nightZenith = vec3(0.0018, 0.0032, 0.0115);
-    vec3 nightHorizon = vec3(0.0045, 0.0095, 0.025);
+    // Zero-Light-Pollution Deep Navy-Black Starry Night Sky
+    vec3 nightZenith = vec3(0.0016, 0.0028, 0.011);
+    vec3 nightHorizon = vec3(0.0042, 0.0088, 0.024);
     vec3 nightCol = mix(nightZenith, nightHorizon, pow(1.0 - max(elev, 0.0), 4.5));
 
+    // Rainstorm moody dark slate sky
+    vec3 rainCol = mix(vec3(0.009, 0.014, 0.024), vec3(0.028, 0.038, 0.056), pow(1.0 - max(elev, 0.0), 2.5));
+
+    // Snow arctic icy deep-blue night sky
+    vec3 snowCol = mix(vec3(0.005, 0.012, 0.028), vec3(0.038, 0.068, 0.105), pow(1.0 - max(elev, 0.0), 3.0));
+
+    // Volcano fiery crimson-ash sky dome
+    vec3 volcZenith = vec3(0.032, 0.009, 0.010);
+    vec3 volcMid = vec3(0.24, 0.042, 0.024);
+    vec3 volcHoriz = vec3(1.18, 0.26, 0.045);
+    vec3 volcanoCol = mix(volcZenith, volcMid, pow(1.0 - max(elev, 0.0), 1.8));
+    volcanoCol = mix(volcanoCol, volcHoriz, pow(1.0 - max(elev, 0.0), 4.2));
+
     vec3 sky = dayCol * uDayFactor + sunsetCol * uSunsetFactor + nightCol * uNightFactor;
+    sky = mix(sky, rainCol, uRainFactor);
+    sky = mix(sky, snowCol, uSnowFactor);
+    sky = mix(sky, volcanoCol, uVolcanoFactor);
 
-    // Bright Sun Disc + Volumetric God-Ray Halo (Morning / Day / Sunset)
+    // Sun & volumetric rays (Day / Sunset)
     float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
-    float sunVis = clamp(uDayFactor + uSunsetFactor * 1.1, 0.0, 1.0) * smoothstep(-0.06, 0.08, uSunDir.y);
-
+    float sunVis = clamp(uDayFactor + uSunsetFactor * 1.1, 0.0, 1.0) * smoothstep(-0.06, 0.08, uSunDir.y) * (1.0 - uVolcanoFactor) * (1.0 - uRainFactor);
     if (sunVis > 0.01) {
       vec3 sunTint = mix(vec3(1.0, 0.96, 0.88), vec3(1.18, 0.56, 0.22), uSunsetFactor);
       sky += sunTint * pow(sunAmt, 10.0) * 0.42 * sunVis;
       sky += sunTint * pow(sunAmt, 80.0) * 1.2 * sunVis;
-      float disc = smoothstep(0.9985, 0.9994, sunAmt);
-      sky += sunTint * disc * 5.2 * sunVis;
-
-      // Sky-dome subtle radial sunbeam rays
-      vec3 upRef = vec3(0.0, 1.0, 0.0);
-      vec3 sRight = normalize(cross(upRef, normalize(uSunDir)));
-      vec3 sUp = cross(normalize(uSunDir), sRight);
-      vec2 sunPlane = vec2(dot(dir, sRight), dot(dir, sUp));
-      float rayAngle = atan(sunPlane.y, sunPlane.x);
-      float rays = 0.5 + 0.5 * sin(rayAngle * 11.0 + uTime * 0.14) * cos(rayAngle * 7.0 - uTime * 0.09);
-      rays = pow(rays, 2.2);
-      float beamFalloff = pow(sunAmt, 4.5) * smoothstep(0.0, 0.25, elev + 0.1);
-      sky += sunTint * rays * beamFalloff * (0.28 * uDayFactor + 0.44 * uSunsetFactor) * sunVis;
+      sky += sunTint * smoothstep(0.9985, 0.9994, sunAmt) * 5.2 * sunVis;
     }
 
-    // Subtle wispy sunlit clouds in day/sunset ONLY (zero clouds washing out night stars!)
-    if (elev > 0.02 && (uDayFactor + uSunsetFactor) > 0.08) {
-      vec2 cloudUV = dir.xz / (elev + 0.18) * 0.65 + vec2(uTime * 0.008, uTime * 0.004);
-      float c = fbm(cloudUV * 2.2);
-      float cloudMask = smoothstep(0.54, 0.84, c) * smoothstep(0.02, 0.22, elev);
-      vec3 cloudDay = vec3(0.96, 0.98, 1.0);
-      vec3 cloudSunset = mix(vec3(0.95, 0.46, 0.34), vec3(1.15, 0.78, 0.42), pow(sunAmt, 2.0));
-      vec3 cloudCol = mix(cloudDay, cloudSunset, uSunsetFactor);
-      sky = mix(sky, cloudCol, cloudMask * 0.38 * (uDayFactor + uSunsetFactor));
+    // Storm clouds in RAIN & fiery ash clouds in VOLCANO
+    if (elev > 0.01 && (uRainFactor > 0.05 || uVolcanoFactor > 0.05 || (uDayFactor + uSunsetFactor) > 0.08)) {
+      vec2 cloudUV = dir.xz / (elev + 0.18) * 0.65 + vec2(uTime * 0.012, uTime * 0.006);
+      float c = fbm(cloudUV * 2.3);
+      if ((uDayFactor + uSunsetFactor) > 0.08 && uRainFactor < 0.5 && uVolcanoFactor < 0.5) {
+        float cloudMask = smoothstep(0.54, 0.84, c) * smoothstep(0.02, 0.22, elev);
+        vec3 cloudCol = mix(vec3(0.96, 0.98, 1.0), vec3(1.08, 0.64, 0.36), uSunsetFactor);
+        sky = mix(sky, cloudCol, cloudMask * 0.36 * (uDayFactor + uSunsetFactor));
+      }
+      if (uRainFactor > 0.05) {
+        float stormMask = smoothstep(0.32, 0.78, c) * smoothstep(0.01, 0.18, elev);
+        vec3 stormCol = vec3(0.045, 0.058, 0.082) + vec3(0.55, 0.70, 1.0) * uLightning * 0.85;
+        sky = mix(sky, stormCol, stormMask * 0.72 * uRainFactor);
+      }
+      if (uVolcanoFactor > 0.05) {
+        float ashMask = smoothstep(0.30, 0.80, c) * smoothstep(0.01, 0.20, elev);
+        float underGlow = pow(1.0 - max(elev, 0.0), 2.2) * (0.65 + 0.35 * sin(uTime * 1.4 + dir.x * 4.0));
+        vec3 ashCol = mix(vec3(0.05, 0.02, 0.018), vec3(0.95, 0.26, 0.04), underGlow * 0.75);
+        sky = mix(sky, ashCol, ashMask * 0.78 * uVolcanoFactor);
+      }
     }
 
-    // Crystal-Clear Zero-Light-Pollution Starfield + Subtle Natural Milky Way + Clean Aurora Borealis
-    if (uNightFactor > 0.02 && elev > -0.02) {
+    // Crystal-Clear Starfield + Subtle Milky Way + Glowing Moon (Default NIGHT & SNOW; dimmed in RAIN, hidden in VOLCANO)
+    float starVis = uNightFactor * (1.0 - uVolcanoFactor) * (1.0 - uRainFactor * 0.82);
+    if (starVis > 0.02 && elev > -0.02) {
       float horizonFade = smoothstep(-0.01, 0.10, elev);
 
       // 1. Subtle Natural Milky Way Galactic Band + Dark Dust Rift
@@ -268,50 +618,58 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float mwCloud = fbm(vec2(mwAngle * 2.8, bandCoord * 7.5));
       float dustRift = smoothstep(0.38, 0.68, fbm(vec2(mwAngle * 4.5 + 3.1, bandCoord * 12.0)));
       float mwGlow = bandMask * smoothstep(0.28, 0.78, mwCloud) * (1.0 - dustRift * 0.55);
-      vec3 mwCol = mix(vec3(0.038, 0.052, 0.095), vec3(0.085, 0.092, 0.125), mwCloud);
-      sky += mwCol * mwGlow * 1.15 * uNightFactor * horizonFade;
+      vec3 mwCol = mix(vec3(0.036, 0.050, 0.092), vec3(0.088, 0.096, 0.132), mwCloud);
+      sky += mwCol * mwGlow * 1.15 * starVis * horizonFade;
 
-      // 2. Thousands of Crisp Twinkling Stars across 3 magnitude tiers (denser inside Milky Way!)
+      // 2. Sharp Procedural Stars across 3 magnitude tiers
       float mwBoost = bandMask * 0.024;
       vec3 stars = vec3(0.0);
-      stars += starLayer(dir, 140.0, 0.952 - mwBoost, 1.32, uTime) * 1.95; // Bright navigational & constellation stars
-      stars += starLayer(dir, 275.0, 0.946 - mwBoost, 1.10, uTime) * 1.35; // Rich mid-magnitude starfield
-      stars += starLayer(dir, 490.0, 0.935 - mwBoost * 1.4, 0.95, uTime) * 0.85; // Fine pinpoint star dust
-      sky += stars * uNightFactor * horizonFade;
+      stars += starLayer(dir, 140.0, 0.950 - mwBoost, 1.32, uTime) * 2.05;
+      stars += starLayer(dir, 275.0, 0.944 - mwBoost, 1.10, uTime) * 1.40;
+      stars += starLayer(dir, 490.0, 0.934 - mwBoost * 1.4, 0.95, uTime) * 0.88;
+      sky += stars * starVis * horizonFade;
 
-      // Crisp natural silver crescent/full moon disc (minimal atmospheric halo -> dark-sky clarity)
+      // 3. Glowing Silver Moon Disc
       float moonAmt = max(dot(dir, normalize(uMoonDir)), 0.0);
-      sky += vec3(0.36, 0.48, 0.72) * pow(moonAmt, 96.0) * 0.18 * uNightFactor;
-      sky += vec3(0.95, 0.97, 1.0) * smoothstep(0.9992, 0.99965, moonAmt) * 2.1 * uNightFactor;
+      sky += vec3(0.38, 0.52, 0.78) * pow(moonAmt, 64.0) * 0.24 * starVis;
+      sky += vec3(0.96, 0.98, 1.0) * smoothstep(0.9990, 0.99955, moonAmt) * 2.5 * starVis;
 
-      // 3. Clean Natural Aurora Borealis Curtains (sharp vertical magnetic-field rays, zero muddy fog!)
-      float auroraMask = smoothstep(0.07, 0.24, elev) * smoothstep(0.86, 0.34, elev);
-      if (auroraMask > 0.001) {
-        vec2 aUV = dir.xz / (elev + 0.26);
-        float wave1 = sin(aUV.x * 2.4 + uTime * 0.26 + sin(aUV.y * 1.7 - uTime * 0.16));
-        float curtain1 = exp(-abs(aUV.y * 0.92 + wave1 * 0.44 + 0.28) * 5.2);
-        float rays1 = 0.42 + 0.58 * pow(fbm(vec2(aUV.x * 6.4 + uTime * 0.2, elev * 2.2 - uTime * 0.12)), 1.3);
+      // 4. Subtle Realistic Aurora Borealis ONLY when uAuroraStrength > 0 (SNOW mode! OFF in default NIGHT!)
+      if (uAuroraStrength > 0.01) {
+        float auroraMask = smoothstep(0.08, 0.24, elev) * smoothstep(0.84, 0.34, elev);
+        if (auroraMask > 0.001) {
+          vec2 aUV = dir.xz / (elev + 0.26);
+          float wave1 = sin(aUV.x * 2.2 + uTime * 0.24 + sin(aUV.y * 1.6 - uTime * 0.15));
+          float curtain1 = exp(-abs(aUV.y * 0.92 + wave1 * 0.42 + 0.26) * 5.6);
+          float rays1 = 0.42 + 0.58 * pow(fbm(vec2(aUV.x * 6.0 + uTime * 0.18, elev * 2.2 - uTime * 0.12)), 1.3);
 
-        float wave2 = cos(aUV.x * 1.85 - uTime * 0.21 + sin(aUV.y * 2.2 + uTime * 0.14));
-        float curtain2 = exp(-abs(aUV.y * 0.88 - wave2 * 0.52 - 0.38) * 4.8);
-        float rays2 = 0.40 + 0.60 * pow(fbm(vec2(aUV.x * 5.0 - uTime * 0.18, elev * 2.8 + uTime * 0.1)), 1.3);
+          float wave2 = cos(aUV.x * 1.8 - uTime * 0.19 + sin(aUV.y * 2.1 + uTime * 0.12));
+          float curtain2 = exp(-abs(aUV.y * 0.88 - wave2 * 0.50 - 0.36) * 5.0);
+          float rays2 = 0.40 + 0.60 * pow(fbm(vec2(aUV.x * 4.8 - uTime * 0.16, elev * 2.6 + uTime * 0.1)), 1.3);
 
-        float verticalFade = smoothstep(0.07, 0.20, elev) * pow(1.0 - clamp((elev - 0.16) * 1.38, 0.0, 1.0), 1.55);
-        float intensity = (curtain1 * rays1 * 1.05 + curtain2 * rays2 * 0.78) * verticalFade;
+          float verticalFade = smoothstep(0.08, 0.20, elev) * pow(1.0 - clamp((elev - 0.16) * 1.4, 0.0, 1.0), 1.6);
+          float intensity = (curtain1 * rays1 * 0.82 + curtain2 * rays2 * 0.58) * verticalFade;
 
-        vec3 auroraLow = vec3(0.04, 1.12, 0.56);   // pure oxygen-green aurora base
-        vec3 auroraMid = vec3(0.05, 0.82, 0.98);   // clean glacial cyan
-        vec3 auroraHigh = vec3(0.42, 0.18, 0.88);  // delicate upper nitrogen violet
-        vec3 auroraCol = mix(auroraLow, auroraMid, smoothstep(0.15, 0.42, elev));
-        auroraCol = mix(auroraCol, auroraHigh, smoothstep(0.42, 0.68, elev));
-
-        sky += auroraCol * intensity * 0.96 * uNightFactor;
+          vec3 auroraLow = vec3(0.05, 0.92, 0.58);
+          vec3 auroraMid = vec3(0.08, 0.72, 0.96);
+          vec3 auroraHigh = vec3(0.36, 0.20, 0.82);
+          vec3 auroraCol = mix(auroraLow, auroraMid, smoothstep(0.16, 0.44, elev));
+          auroraCol = mix(auroraCol, auroraHigh, smoothstep(0.44, 0.68, elev));
+          sky += auroraCol * intensity * 0.68 * uAuroraStrength;
+        }
       }
+    }
+
+    // Distant lightning sky flash in RAIN mode
+    if (uLightning > 0.01) {
+      float flashArc = smoothstep(0.0, 0.45, elev) * (0.45 + 0.55 * max(0.0, dot(dir.xz, normalize(vec2(0.7, -0.6)))));
+      sky += vec3(0.55, 0.72, 1.05) * uLightning * flashArc * 1.35;
     }
 
     // Clean below-horizon blend
     if (dir.y < 0.0) {
       vec3 belowCol = mix(nightZenith * 0.8, dayHorizon * 0.22, uDayFactor);
+      belowCol = mix(belowCol, vec3(0.18, 0.03, 0.01), uVolcanoFactor);
       sky = mix(sky, belowCol, clamp(-dir.y * 4.5, 0.0, 1.0));
     }
 
@@ -319,15 +677,13 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-// Crystal-Clear Turquoise-to-Deep-Blue Coastal Ocean GLSL Shader:
-// Analytic Shore SDF + Sunlit Shallow Caustics + Razor Golden GGX/Blinn-Phong Sun-Glitter Lines
+// 5. Animated Normal-Wave Coastal Ocean / Molten Magma Lava Ocean GLSL Shader
 const OCEAN_VERTEX_SHADER = /* glsl */ `
   uniform float uTime;
   varying vec3 vWorldPos;
 
   void main() {
     vec4 wp = modelMatrix * vec4(position, 1.0);
-    // Gentle coastal ocean swell
     float w1 = sin(wp.x * 0.022 + uTime * 1.15) * cos(wp.z * 0.018 + uTime * 0.85) * 0.34;
     float w2 = sin((wp.x * 0.045 - wp.z * 0.038) + uTime * 1.65) * 0.14;
     wp.y += w1 + w2;
@@ -342,55 +698,82 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
 
   uniform float uTime;
   uniform vec3 uSunDir;
+  uniform vec3 uMoonDir;
   uniform vec3 uSkyHorizon;
   uniform vec3 uSkyZenith;
   uniform vec3 uSunColor;
   uniform float uDayFactor;
   uniform float uSunsetFactor;
   uniform float uNightFactor;
+  uniform float uSnowFactor;
+  uniform float uRainFactor;
+  uniform float uVolcanoFactor;
   uniform vec3 uFogColor;
   uniform float uFogDensity;
 
-  // Signed distance to the coastal shorelines (city peninsula, south headland, east promontory)
+  float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.5);
+    return fract(p.x * p.y);
+  }
+
+  float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  float fbmLava(vec2 p) {
+    float v = 0.0;
+    float a = 0.52;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 4; i++) {
+      v += a * noise2(p);
+      p = rot * p * 2.04;
+      a *= 0.5;
+    }
+    return v;
+  }
+
   float sdBox2D(vec2 p, vec2 b) {
     vec2 d = abs(p) - b;
     return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
   }
 
   float computeShoreDistance(vec2 p) {
-    // 1. Downtown waterfront seawall & western peninsula (x <= 20, z in [-225, 575])
     float dCity = sdBox2D(p - vec2(-235.0, 175.0), vec2(255.0, 405.0));
-    // 2. Southern tunnel headland ellipse around (220, 375)
     vec2 ps = (p - vec2(220.0, 375.0)) / vec2(430.0, 225.0);
     float dSouth = (length(ps) - 1.0) * 265.0;
-    // 3. Eastern coastal promontory ellipse around (530, 115)
     vec2 pe = (p - vec2(530.0, 115.0)) / vec2(150.0, 305.0);
     float dEast = (length(pe) - 1.0) * 190.0;
     return min(dCity, min(dSouth, dEast));
   }
 
-  // Animated sunlit shallow-water caustics pattern
   float computeCaustics(vec2 p, float t) {
     vec2 uv1 = p * 0.24 + vec2(t * 0.28, -t * 0.21);
     vec2 uv2 = p * 0.37 + vec2(-t * 0.24, t * 0.31);
     float c1 = abs(sin(uv1.x + sin(uv1.y * 1.4 + t * 0.7)) * cos(uv1.y + cos(uv1.x * 1.3 - t * 0.6)));
     float c2 = abs(sin(uv2.x * 1.2 - cos(uv2.y + t * 0.8)) * cos(uv2.y * 1.1 + sin(uv2.x - t * 0.5)));
-    float web = pow(1.0 - min(c1, c2), 4.5);
-    return clamp(web, 0.0, 1.0);
+    return clamp(pow(1.0 - min(c1, c2), 4.5), 0.0, 1.0);
   }
 
-  // Analytical 6-octave crisp capillary ocean wave normal (creates sharp sparkling glitter streaks!)
   vec3 computeWaveNormal(vec2 p, float t, float detailFade) {
     float dx = 0.0;
     float dz = 0.0;
+    float stormBoost = 1.0 + uRainFactor * 0.55;
 
     float ph1 = p.x * 0.075 + p.y * 0.048 + t * 1.35;
-    dx += cos(ph1) * 0.075 * 0.38;
-    dz += cos(ph1) * 0.048 * 0.38;
+    dx += cos(ph1) * 0.075 * 0.38 * stormBoost;
+    dz += cos(ph1) * 0.048 * 0.38 * stormBoost;
 
     float ph2 = p.x * -0.13 + p.y * 0.11 + t * 1.85;
-    dx += cos(ph2) * -0.13 * 0.26;
-    dz += cos(ph2) * 0.11 * 0.26;
+    dx += cos(ph2) * -0.13 * 0.26 * stormBoost;
+    dz += cos(ph2) * 0.11 * 0.26 * stormBoost;
 
     float ph3 = p.x * 0.27 + p.y * -0.21 + t * 2.45;
     dx += cos(ph3) * 0.27 * 0.15;
@@ -404,7 +787,6 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
     dx += cos(ph5) * -1.05 * 0.052 * (0.35 + 0.65 * detailFade);
     dz += cos(ph5) * 0.82 * 0.052 * (0.35 + 0.65 * detailFade);
 
-    // High-frequency crisp glitter facets (perpendicular to sun streaks)
     float ph6 = p.x * 1.95 - p.y * 1.65 - t * 4.7;
     dx += cos(ph6) * 1.95 * 0.026 * (0.3 + 0.7 * detailFade);
     dz += cos(ph6) * -1.65 * 0.026 * (0.3 + 0.7 * detailFade);
@@ -416,14 +798,43 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
     float dist = length(cameraPosition - vWorldPos);
 
+    // VOLCANO MODE: Full Animated Molten Lava Ocean with Pulsing Orange-Red Cracks!
+    if (uVolcanoFactor > 0.5) {
+      vec2 p = vWorldPos.xz * 0.022;
+      vec2 flow = vec2(uTime * 0.055, -uTime * 0.038);
+      float warp = fbmLava(p * 1.35 + flow);
+      float n1 = fbmLava(p * 2.1 + vec2(warp * 1.6, -warp * 1.2) - flow * 0.7);
+      float n2 = fbmLava(p * 4.2 - vec2(n1 * 1.4, warp * 1.3) + flow * 1.1);
+
+      // Sharp molten magma cracks separating dark cooling basaltic crust plates
+      float crackField = abs(n1 - 0.5) * 2.0;
+      float crack1 = smoothstep(0.24, 0.015, crackField);
+      float crack2 = smoothstep(0.18, 0.02, abs(n2 - 0.5) * 2.0) * 0.8;
+      float pulse = 0.78 + 0.28 * sin(uTime * 2.8 + n1 * 9.0 + vWorldPos.x * 0.015);
+      float heat = clamp((crack1 + crack2) * pulse, 0.0, 1.4);
+
+      vec3 basaltCrust = vec3(0.055, 0.024, 0.022);
+      vec3 deepMagma = vec3(0.95, 0.14, 0.015);
+      vec3 brightLava = vec3(2.45, 0.86, 0.12);
+      vec3 whiteHot = vec3(3.4, 2.2, 0.65);
+
+      vec3 lavaCol = mix(basaltCrust, deepMagma, smoothstep(0.05, 0.42, heat));
+      lavaCol = mix(lavaCol, brightLava, smoothstep(0.42, 0.88, heat));
+      lavaCol = mix(lavaCol, whiteHot, smoothstep(0.92, 1.35, heat));
+
+      // Fiery volcanic horizon fog
+      float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
+      lavaCol = mix(lavaCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+      gl_FragColor = vec4(lavaCol, 1.0);
+      return;
+    }
+
     float detailFade = 1.0 - smoothstep(240.0, 1400.0, dist);
     vec3 N = computeWaveNormal(vWorldPos.xz, uTime, detailFade);
 
-    // Schlick Fresnel
     float NdotV = max(dot(N, V), 0.001);
     float fresnel = 0.03 + 0.97 * pow(1.0 - NdotV, 4.6);
 
-    // Analytic shoreline depth for crystal-clear turquoise shallows -> deep clear sapphire blue
     float shoreDist = max(computeShoreDistance(vWorldPos.xz), 0.0);
     float shallow = exp(-shoreDist / 58.0);
     float veryShallow = exp(-shoreDist / 20.0);
@@ -435,10 +846,8 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
 
     vec3 waterDay = mix(deepDay, midDay, smoothstep(0.0, 0.55, shallow));
     waterDay = mix(waterDay, turqDay, smoothstep(0.28, 0.92, shallow));
-    // Translucent sunlit sandy bottom peeking through crystal-clear shallows
     waterDay = mix(waterDay, sandTint * vec3(0.62, 0.95, 0.92), veryShallow * 0.44);
 
-    // Sunlit animated underwater caustics in shallow coastal turquoise zone
     float sunDayVis = clamp(uDayFactor + uSunsetFactor * 0.55, 0.0, 1.0);
     if (shallow > 0.04 && sunDayVis > 0.05) {
       float caust = computeCaustics(vWorldPos.xz, uTime);
@@ -446,67 +855,56 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
       waterDay += caustCol * caust * shallow * 0.44 * sunDayVis * (1.0 - smoothstep(140.0, 620.0, dist));
     }
 
-    // Subtle white shoreline wave foam lapping the sandy coast
     float waveLap = sin(shoreDist * 0.55 - uTime * 2.4 + sin(vWorldPos.z * 0.06) * 2.5);
     float foam = smoothstep(9.5, 0.5, shoreDist) * smoothstep(0.15, 0.85, waveLap * 0.5 + 0.5);
     waterDay = mix(waterDay, vec3(0.90, 0.96, 0.98), foam * 0.55 * (0.35 + 0.65 * sunDayVis));
 
-    // Blend smoothly into sunset & dark-sky night ocean tones
-    vec3 deepNight = vec3(0.002, 0.008, 0.024);
-    vec3 shallowNight = vec3(0.005, 0.026, 0.048);
+    vec3 deepNight = vec3(0.002, 0.007, 0.022);
+    vec3 shallowNight = vec3(0.005, 0.022, 0.046);
     vec3 waterNight = mix(deepNight, shallowNight, shallow * 0.75);
 
     vec3 waterBody = waterDay * uDayFactor
       + mix(waterDay * vec3(0.62, 0.52, 0.66), vec3(0.05, 0.08, 0.16), 0.38) * uSunsetFactor
       + waterNight * uNightFactor;
 
-    // Sky reflection
     vec3 R = reflect(-V, N);
     vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, clamp(pow(max(R.y, 0.0), 0.55), 0.0, 1.0));
 
-    // Natural Aurora reflection on dark crystal ocean at night (clean, no muddy urban smog!)
-    if (uNightFactor > 0.05) {
+    // Subtle Aurora reflection on ocean ONLY in SNOW mode (clean moonlit obsidian ocean in default NIGHT!)
+    if (uSnowFactor > 0.05) {
       float auroraWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.011 + uTime * 0.42 + N.x * 9.0);
-      vec3 auroraRefl = mix(vec3(0.03, 0.68, 0.44), vec3(0.06, 0.46, 0.78), auroraWave);
-      skyRefl += auroraRefl * 0.24 * uNightFactor * smoothstep(0.0, 0.6, R.y + 0.15);
+      vec3 auroraRefl = mix(vec3(0.04, 0.62, 0.46), vec3(0.08, 0.48, 0.78), auroraWave);
+      skyRefl += auroraRefl * 0.22 * uSnowFactor * smoothstep(0.0, 0.6, R.y + 0.15);
     }
 
-    // Keep crystal turquoise water clear and luminous at steeper look angles, reflective at grazing angles
     float reflMix = clamp(fresnel * (0.92 - shallow * 0.30 * uDayFactor), 0.06, 0.92);
     vec3 color = mix(waterBody, skyRefl, reflMix);
 
-    // Sharp, Bright Golden Sun-Glitter Reflection Lines (Multi-Tier GGX/Blinn-Phong Specular Streak!)
+    // Golden Sun-Glitter Reflection Lines in Day / Sunset
     vec3 L = normalize(uSunDir);
     float sunUp = smoothstep(-0.04, 0.07, L.y);
     if (sunUp > 0.01 && (uDayFactor + uSunsetFactor) > 0.05) {
       vec3 H = normalize(L + V);
       float NdotH = max(dot(N, H), 0.0);
-
-      // Broad warm golden water path + crisp horizontal glitter ribbons + razor HDR diamond sparkles
       float broadPath = pow(NdotH, 72.0) * 0.55;
       float glitterRibbons = pow(NdotH, 460.0) * 3.8;
       float razorDiamond = pow(NdotH, 1950.0) * 14.0;
-
-      // Subtle animated wave-crest scintillation along the sun path
       float sparkleMod = 0.75 + 0.25 * sin(vWorldPos.x * 0.85 + vWorldPos.z * 0.65 + uTime * 6.5);
       vec3 goldSparkle = mix(vec3(1.38, 1.04, 0.46), vec3(1.42, 0.70, 0.20), uSunsetFactor);
-      float dayBoost = uDayFactor * 1.15 + uSunsetFactor * 1.55;
-      color += goldSparkle * (broadPath + (glitterRibbons + razorDiamond) * sparkleMod) * sunUp * dayBoost;
+      color += goldSparkle * (broadPath + (glitterRibbons + razorDiamond) * sparkleMod) * sunUp * (uDayFactor * 1.15 + uSunsetFactor * 1.55);
     }
 
-    // Crisp silver moonlight reflection ribbon at night
-    if (uNightFactor > 0.1) {
-      vec3 Lm = normalize(vec3(-0.35, 0.42, -0.82));
+    // Crisp Silver Moon Reflection Path on Animated Normal-Wave Ocean in NIGHT / SNOW
+    if (uNightFactor > 0.1 && uRainFactor < 0.8) {
+      vec3 Lm = normalize(uMoonDir);
       vec3 Hm = normalize(Lm + V);
       float mNdotH = max(dot(N, Hm), 0.0);
-      float moonStreak = pow(mNdotH, 240.0) * 0.95 + pow(mNdotH, 1200.0) * 2.8;
-      color += vec3(0.72, 0.86, 1.15) * moonStreak * uNightFactor;
+      float moonStreak = pow(mNdotH, 180.0) * 1.15 + pow(mNdotH, 950.0) * 3.4;
+      color += vec3(0.76, 0.88, 1.18) * moonStreak * uNightFactor * (1.0 - uRainFactor * 0.7);
     }
 
-    // Exponential atmospheric horizon fog blend
     float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
     color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
-
     gl_FragColor = vec4(color, 1.0);
   }
 `;
@@ -518,20 +916,30 @@ export class CoastalEnvironment {
     this.group = new THREE.Group();
     scene.add(this.group);
 
-    // Dynamic Auto Day-Night Cycle (starts in Golden Morning -> Day -> Sunset -> Aurora Night -> Dawn)
-    // Hours 0..24: 8.5 = crisp bright morning with golden sun-glitter on the ocean
-    this.timeOfDay = 8.8;
-    this.cycleMode = 'auto'; // 'auto' | 'clock' | 'day' | 'sunset' | 'night'
-    this.cycleSpeed = 0.095; // full 24h cycle every ~4 minutes of driving so player sees all moods naturally
+    // Default launch directly in pure NIGHT (Zero-Light-Pollution Starry Night — NO green Aurora!)
+    this.weatherMode = 'night'; // 'night' | 'rain' | 'snow' | 'volcano' | 'auto'
+    this.cycleMode = 'night';   // kept in sync for UI & debug compatibility
+    this.timeOfDay = 23.2;
+    this.cycleSpeed = 0.095;
 
     this.sunDir = new THREE.Vector3(0.55, 0.55, -0.6).normalize();
-    this.moonDir = new THREE.Vector3(-0.35, 0.42, -0.82).normalize();
-    this.dayFactor = 1;
+    this.moonDir = new THREE.Vector3(0.42, 0.34, -0.84).normalize();
+    this.dayFactor = 0;
     this.sunsetFactor = 0;
-    this.nightFactor = 0;
+    this.nightFactor = 1;
+
+    this.lightningTimer = 4.5;
+    this.lightningFlash = 0;
 
     this.buildingNightMaterials = [];
     this.cityGlowMaterials = [];
+    this.beaconMaterials = [];
+    this.palmShaderUniforms = {
+      uWindTime: { value: 0 },
+      uSnowAmount: { value: 0 },
+      uVolcanoAmount: { value: 0 },
+      uRainAmount: { value: 0 },
+    };
 
     this._buildLights();
     this._buildSkyDome();
@@ -539,13 +947,15 @@ export class CoastalEnvironment {
     this._buildTerrainAndPromenade();
     this._buildCitySkyline();
     this._buildPalmsAndCoastalCliffs();
+    this._buildVolcanoPeaks();
+    this._buildWeatherParticles();
   }
 
   _buildLights() {
-    this.hemiLight = new THREE.HemisphereLight(0x8ec5ff, 0x26303d, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0x284068, 0x101420, 0.62);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4df, 2.8);
+    this.sunLight = new THREE.DirectionalLight(0x88b4ff, 0.82);
     this.sunLight.position.set(160, 180, -140);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
@@ -560,7 +970,7 @@ export class CoastalEnvironment {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.scene.fog = new THREE.FogExp2(0x7fb4e8, 0.00072);
+    this.scene.fog = new THREE.FogExp2(0x030712, 0.00032);
   }
 
   _buildSkyDome() {
@@ -568,12 +978,17 @@ export class CoastalEnvironment {
       uTime: { value: 0 },
       uSunDir: { value: this.sunDir.clone() },
       uMoonDir: { value: this.moonDir.clone() },
-      uDayFactor: { value: 1.0 },
+      uDayFactor: { value: 0.0 },
       uSunsetFactor: { value: 0.0 },
-      uNightFactor: { value: 0.0 },
+      uNightFactor: { value: 1.0 },
+      uAuroraStrength: { value: 0.0 },
+      uRainFactor: { value: 0.0 },
+      uSnowFactor: { value: 0.0 },
+      uVolcanoFactor: { value: 0.0 },
+      uLightning: { value: 0.0 },
     };
 
-    const skyGeo = new THREE.SphereGeometry(2200, 40, 24);
+    const skyGeo = new THREE.SphereGeometry(2100, 40, 24);
     const skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_SHADER,
@@ -592,14 +1007,18 @@ export class CoastalEnvironment {
     this.oceanUniforms = {
       uTime: { value: 0 },
       uSunDir: { value: this.sunDir.clone() },
-      uSkyHorizon: { value: new THREE.Color(0x8ecaff) },
-      uSkyZenith: { value: new THREE.Color(0x1655c6) },
+      uMoonDir: { value: this.moonDir.clone() },
+      uSkyHorizon: { value: new THREE.Color(0x040a18) },
+      uSkyZenith: { value: new THREE.Color(0x01030a) },
       uSunColor: { value: new THREE.Color(0xfff1cc) },
-      uDayFactor: { value: 1.0 },
+      uDayFactor: { value: 0.0 },
       uSunsetFactor: { value: 0.0 },
-      uNightFactor: { value: 0.0 },
-      uFogColor: { value: new THREE.Color(0x7fb4e8) },
-      uFogDensity: { value: 0.00055 },
+      uNightFactor: { value: 1.0 },
+      uSnowFactor: { value: 0.0 },
+      uRainFactor: { value: 0.0 },
+      uVolcanoFactor: { value: 0.0 },
+      uFogColor: { value: new THREE.Color(0x030712) },
+      uFogDensity: { value: 0.00032 },
     };
 
     const oceanGeo = new THREE.PlaneGeometry(3800, 3800, 64, 64);
@@ -613,61 +1032,56 @@ export class CoastalEnvironment {
 
     this.oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
     this.oceanMesh.position.set(160, 0, 80);
+    this.oceanMesh.frustumCulled = false;
     this.group.add(this.oceanMesh);
   }
 
   _buildTerrainAndPromenade() {
-    // Inland city terrace / peninsula ground pad on the west side (-x) & south headland
-    // Carefully kept away from the Bay Bridge water span so the bridge crosses pure crystal ocean!
-    const landMat = new THREE.MeshStandardMaterial({
-      color: 0x262f39,
+    this.landMaterial = new THREE.MeshStandardMaterial({
+      color: 0x222a34,
       roughness: 0.9,
       metalness: 0.05,
     });
-    const sandMat = new THREE.MeshStandardMaterial({
-      color: 0xd9c398,
+    this.sandMaterial = new THREE.MeshStandardMaterial({
+      color: 0xcab68c,
       roughness: 0.92,
       metalness: 0.02,
     });
 
-    // Main downtown coastal land shelf (west of waterfront road, x from -480 to -16, z from -220 to +560)
-    const cityBase = new THREE.Mesh(new THREE.BoxGeometry(470, 9.0, 820), landMat);
+    const cityBase = new THREE.Mesh(new THREE.BoxGeometry(470, 9.0, 820), this.landMaterial);
     cityBase.position.set(-252, 2.2, 165);
     cityBase.receiveShadow = true;
     this.group.add(cityBase);
 
-    // Southern headland island for the coastal tunnel & eastern hillside + sandy beach ring
-    const southLand = new THREE.Mesh(new THREE.CylinderGeometry(285, 325, 11.5, 28), landMat);
+    const southLand = new THREE.Mesh(new THREE.CylinderGeometry(285, 325, 11.5, 28), this.landMaterial);
     southLand.scale.set(1.42, 1.0, 0.72);
     southLand.position.set(220, 3.8, 375);
     southLand.receiveShadow = true;
     this.group.add(southLand);
 
-    const southBeach = new THREE.Mesh(new THREE.CylinderGeometry(312, 345, 2.4, 28), sandMat);
+    const southBeach = new THREE.Mesh(new THREE.CylinderGeometry(312, 345, 2.4, 28), this.sandMaterial);
     southBeach.scale.set(1.42, 1.0, 0.72);
     southBeach.position.set(220, 0.25, 375);
     southBeach.receiveShadow = true;
     this.group.add(southBeach);
 
-    // Eastern coastal promontory beneath the banked ocean sweeper + sandy beach shelf
-    const eastLand = new THREE.Mesh(new THREE.CylinderGeometry(165, 200, 10.0, 24), landMat);
+    const eastLand = new THREE.Mesh(new THREE.CylinderGeometry(165, 200, 10.0, 24), this.landMaterial);
     eastLand.scale.set(0.75, 1.0, 1.6);
     eastLand.position.set(530, 3.2, 115);
     this.group.add(eastLand);
 
-    const eastBeach = new THREE.Mesh(new THREE.CylinderGeometry(188, 224, 2.2, 24), sandMat);
+    const eastBeach = new THREE.Mesh(new THREE.CylinderGeometry(188, 224, 2.2, 24), this.sandMaterial);
     eastBeach.scale.set(0.75, 1.0, 1.6);
     eastBeach.position.set(530, 0.25, 115);
     eastBeach.receiveShadow = true;
     this.group.add(eastBeach);
 
-    // Concrete seawall promenade + golden sandy waterfront beach strip along the start straight
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x4b535e, roughness: 0.75, metalness: 0.1 });
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x454e59, roughness: 0.75, metalness: 0.1 });
     const seawall = new THREE.Mesh(new THREE.BoxGeometry(4.5, 7.2, 420), wallMat);
     seawall.position.set(17.5, 3.6, 55);
     this.group.add(seawall);
 
-    const waterfrontSand = new THREE.Mesh(new THREE.BoxGeometry(18.0, 1.8, 440), sandMat);
+    const waterfrontSand = new THREE.Mesh(new THREE.BoxGeometry(18.0, 1.8, 440), this.sandMaterial);
     waterfrontSand.position.set(26.5, 0.35, 55);
     waterfrontSand.receiveShadow = true;
     this.group.add(waterfrontSand);
@@ -682,7 +1096,6 @@ export class CoastalEnvironment {
       const dz = z - p.z;
       if (dx * dx + dz * dz < minSq) return false;
     }
-    // Strictly keep all buildings outside the hollow tunnel headland envelope!
     if (this.track.tunnelFrames) {
       const tMinSq = (minDist + 34) * (minDist + 34);
       for (let i = 0; i < this.track.tunnelFrames.length; i += 2) {
@@ -696,58 +1109,68 @@ export class CoastalEnvironment {
   }
 
   _buildCitySkyline() {
-    // 4 architectural facade material variants with dynamic night window glow
+    // 4 architectural glass curtain-wall skyscraper materials (high-contrast PMREM glass reflections!)
     const buildingMats = [];
     for (let v = 0; v < 4; v++) {
-      const { dayTex, nightTex } = createBuildingTextures(v);
+      const { dayTex, nightTex, roughTex, metalTex } = createBuildingTextures(v);
       const mat = new THREE.MeshStandardMaterial({
         map: dayTex,
         emissiveMap: nightTex,
         emissive: new THREE.Color(0xffffff),
-        emissiveIntensity: 0.0,
-        roughness: 0.35,
-        metalness: 0.42,
+        emissiveIntensity: 1.85,
+        roughnessMap: roughTex,
+        metalnessMap: metalTex,
+        roughness: 1.0, // modulated by roughTex (0.10 glass / 0.78 mullions)
+        metalness: 1.0, // modulated by metalTex (0.88 glass / 0.22 mullions)
+        envMapIntensity: 1.75,
       });
       buildingMats.push(mat);
       this.buildingNightMaterials.push(mat);
     }
 
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x202630, roughness: 0.7, metalness: 0.3 });
-    const neonTrimColors = [0xffcf6a, 0x38d8ff, 0xff5a5a, 0x6bffb8];
+    this.roofMaterial = new THREE.MeshStandardMaterial({ color: 0x202732, roughness: 0.72, metalness: 0.28 });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x2c3440, roughness: 0.82, metalness: 0.14 });
+    const neonTrimColors = [0xffcf6a, 0x38d8ff, 0xff6250, 0x78e8ff];
     const neonMats = neonTrimColors.map((c) => {
       const m = new THREE.MeshStandardMaterial({
         color: c,
         emissive: c,
-        emissiveIntensity: 0.2,
+        emissiveIntensity: 1.8,
         roughness: 0.15,
       });
       this.cityGlowMaterials.push(m);
       return m;
     });
 
-    // Deterministic seeded PRNG for architectural skyline placement
+    // Blinking aviation red beacons on skyscraper antennas
+    for (let b = 0; b < 3; b++) {
+      const bm = new THREE.MeshStandardMaterial({
+        color: 0xff2020,
+        emissive: 0xff1414,
+        emissiveIntensity: 3.5,
+      });
+      this.beaconMaterials.push(bm);
+    }
+
     let seed = 4207;
     const rand = () => {
       seed = (seed * 48271) % 2147483647;
       return (seed - 1) / 2147483646;
     };
 
-    // High-density waterfront downtown corridor on the LEFT (-x) of the start straight + inland skyline depth
     const candidates = [];
-
-    // 1. Prime waterfront front-row skyline along x = -38..-68, z = -200..+320
+    // 1. Prime waterfront front-row skyline along x = -44..-58
     for (let z = -195; z <= 310; z += 34) {
       candidates.push({
         x: -44 - rand() * 14,
         z: z + (rand() - 0.5) * 10,
         w: 22 + rand() * 12,
         d: 22 + rand() * 12,
-        h: 58 + rand() * 98,
+        h: 64 + rand() * 102,
         hero: true,
       });
     }
-
-    // 2. Second & third tier dramatic towers behind waterfront (creating deep parallax skyline!)
+    // 2. Deep parallax skyscraper tiers behind waterfront
     for (let row = 0; row < 4; row++) {
       const bx = -95 - row * 56;
       for (let z = -230; z <= 410; z += 44) {
@@ -756,22 +1179,19 @@ export class CoastalEnvironment {
           z: z + (rand() - 0.5) * 18,
           w: 26 + rand() * 18,
           d: 26 + rand() * 18,
-          h: 65 + rand() * 145 + (row === 1 ? 35 : 0),
+          h: 68 + rand() * 150 + (row === 1 ? 35 : 0),
           hero: row === 0,
         });
       }
     }
-
-    // 3. Coastal resort towers along the inner southern bay hillside
+    // 3. Coastal resort towers along inner southern bay
     for (let i = 0; i < 24; i++) {
-      const x = 40 + rand() * 340;
-      const z = 180 + rand() * 220;
       candidates.push({
-        x,
-        z,
+        x: 40 + rand() * 340,
+        z: 180 + rand() * 220,
         w: 20 + rand() * 16,
         d: 20 + rand() * 16,
-        h: 42 + rand() * 75,
+        h: 44 + rand() * 78,
         hero: false,
       });
     }
@@ -786,43 +1206,66 @@ export class CoastalEnvironment {
       const bGroup = new THREE.Group();
       bGroup.position.set(b.x, baseY, b.z);
 
-      // Main tower shaft
-      const shaft = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), mat);
-      shaft.position.y = b.h * 0.5;
+      // Podium ground-floor base with subtle setback
+      const podiumH = 8.5;
+      const podium = new THREE.Mesh(new THREE.BoxGeometry(b.w + 1.8, podiumH, b.d + 1.8), mat);
+      podium.position.y = podiumH * 0.5;
+      bGroup.add(podium);
+
+      const podiumLedge = new THREE.Mesh(new THREE.BoxGeometry(b.w + 2.4, 0.9, b.d + 2.4), concreteMat);
+      podiumLedge.position.y = podiumH + 0.45;
+      bGroup.add(podiumLedge);
+
+      // Main glass curtain-wall tower shaft
+      const shaftH = b.h - podiumH;
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(b.w, shaftH, b.d), mat);
+      shaft.position.y = podiumH + shaftH * 0.5;
       bGroup.add(shaft);
 
-      // Architectural setback crown on taller skyscrapers
+      // Multi-tier architectural setbacks, rooftop HVAC penthouses, antennas & blinking red beacons
+      let topY = b.h;
       if (b.h > 85) {
-        const crownH = b.h * 0.24;
-        const crown = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.72, crownH, b.d * 0.72), mat);
-        crown.position.y = b.h + crownH * 0.5;
-        bGroup.add(crown);
+        const tier1H = b.h * 0.22;
+        const tier1 = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.74, tier1H, b.d * 0.74), mat);
+        tier1.position.y = b.h + tier1H * 0.5;
+        bGroup.add(tier1);
 
-        // Glowing architectural crown light band (looks extraordinary reflecting on wet roads at night!)
+        const cap1 = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.76, 1.0, b.d * 0.76), this.roofMaterial);
+        cap1.position.y = b.h + tier1H + 0.5;
+        bGroup.add(cap1);
+
         const stripMat = neonMats[idx % neonMats.length];
-        const band = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.74, 0.9, b.d * 0.74), stripMat);
-        band.position.y = b.h + crownH - 1.2;
+        const band = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.77, 0.75, b.d * 0.77), stripMat);
+        band.position.y = b.h + tier1H - 1.1;
         bGroup.add(band);
 
-        // Rooftop spire
-        if (b.h > 125) {
-          const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.55, 24, 6), roofMat);
-          spire.position.y = b.h + crownH + 12;
+        topY = b.h + tier1H + 1.0;
+
+        if (b.h > 118) {
+          const spireH = 22 + (idx % 3) * 8;
+          const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.48, spireH, 6), this.roofMaterial);
+          spire.position.y = topY + spireH * 0.5;
           bGroup.add(spire);
+
+          const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.62, 8, 8), this.beaconMaterials[idx % this.beaconMaterials.length]);
+          beacon.position.y = topY + spireH + 0.45;
+          bGroup.add(beacon);
         }
       } else {
-        // Rooftop parapet cap
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 1.4, b.d + 0.6), roofMat);
-        cap.position.y = b.h + 0.7;
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.8, 1.5, b.d + 0.8), this.roofMaterial);
+        cap.position.y = b.h + 0.75;
         bGroup.add(cap);
+
+        const hvac = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.42, 3.2, b.d * 0.36), concreteMat);
+        hvac.position.set(b.w * 0.12, b.h + 2.8, 0);
+        bGroup.add(hvac);
       }
 
-      // Balcony ledges on hero waterfront buildings
+      // Recessed architectural balcony slabs on waterfront hero towers
       if (b.hero) {
-        const balcMat = roofMat;
-        for (let bh = 16; bh < b.h - 10; bh += 14) {
-          const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, b.d * 0.86), balcMat);
-          ledge.position.set(b.w * 0.5 + 0.5, bh, 0);
+        for (let bh = 18; bh < b.h - 8; bh += 12) {
+          const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.52, b.d * 0.88), concreteMat);
+          ledge.position.set(b.w * 0.5 + 0.55, bh, 0);
           bGroup.add(ledge);
         }
       }
@@ -831,102 +1274,413 @@ export class CoastalEnvironment {
     }
   }
 
+  _patchPalmMaterial(mat, isFrond) {
+    const uniforms = this.palmShaderUniforms;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = uniforms.uWindTime;
+      shader.uniforms.uSnowAmount = uniforms.uSnowAmount;
+      shader.uniforms.uVolcanoAmount = uniforms.uVolcanoAmount;
+      shader.uniforms.uRainAmount = uniforms.uRainAmount;
+
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\nuniform float uWindTime;\nvarying vec2 vPalmUv;\nvarying vec3 vPalmNormal;`)
+        .replace('#include <begin_vertex>', `
+          #include <begin_vertex>
+          vPalmUv = uv;
+          vPalmNormal = normal;
+          ${isFrond ? `
+            float tipWeight = clamp(position.z / 4.2, 0.0, 1.0);
+            float sway = sin(uWindTime * 1.9 + instanceMatrix[3][0] * 0.18 + instanceMatrix[3][2] * 0.14) * 0.24;
+            transformed.y += sway * tipWeight * tipWeight;
+            transformed.x += cos(uWindTime * 1.45 + instanceMatrix[3][2] * 0.2) * 0.14 * tipWeight;
+          ` : `
+            float hW = clamp(position.y / 9.4, 0.0, 1.0);
+            transformed.x += sin(uWindTime * 1.1 + instanceMatrix[3][2] * 0.15) * 0.12 * hW * hW;
+          `}
+        `);
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\nuniform float uSnowAmount;\nuniform float uVolcanoAmount;\nuniform float uRainAmount;\nvarying vec2 vPalmUv;\nvarying vec3 vPalmNormal;`)
+        .replace('#include <color_fragment>', `
+          #include <color_fragment>
+          // Snow-capped frond tops & upper bark in SNOW mode
+          if (uSnowAmount > 0.01) {
+            float snowMask = ${isFrond ? 'smoothstep(0.15, 0.82, vPalmUv.y)' : 'smoothstep(0.55, 0.98, vPalmUv.y * 0.45)'};
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.90, 0.95, 1.0), snowMask * 0.78 * uSnowAmount);
+          }
+          // Scorched dark wood/fronds in VOLCANO mode
+          if (uVolcanoAmount > 0.01) {
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.28, 0.18, 0.14), uVolcanoAmount);
+          }
+        `)
+        .replace('#include <emissivemap_fragment>', `
+          #include <emissivemap_fragment>
+          // Glowing ember edges on scorched palm fronds in VOLCANO mode
+          if (uVolcanoAmount > 0.01) {
+            float edgeGlow = ${isFrond ? 'smoothstep(0.55, 0.98, abs(vPalmUv.x - 0.5) * 2.0) + smoothstep(0.65, 1.0, vPalmUv.y) * 0.7' : 'smoothstep(0.65, 1.0, fract(vPalmUv.y * 5.0)) * 0.45'};
+            totalEmissiveRadiance += vec3(2.2, 0.48, 0.06) * clamp(edgeGlow, 0.0, 1.2) * 0.75 * uVolcanoAmount;
+          }
+        `);
+    };
+  }
+
   _buildPalmsAndCoastalCliffs() {
-    // Realistic coastal palm trees with curved trunks and 6 arching fronds (instanced for 60 FPS)
-    const trunkGeo = new THREE.CylinderGeometry(0.15, 0.32, 9.0, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5d4936, roughness: 0.9 });
-    // Tapered arching palm frond blade
-    const frondGeo = new THREE.BoxGeometry(0.55, 0.08, 3.6);
-    frondGeo.translate(0, 0, 1.8);
-    const frondMat = new THREE.MeshStandardMaterial({ color: 0x1e643a, roughness: 0.72, metalness: 0.05 });
+    // Photorealistic Coastal Palms (InstancedMesh): curved multi-segment ringed bark trunks + 16 arched feathered fronds!
+    const barkTex = createPalmBarkTextures();
+    const frondTex = createPalmFrondTexture();
+    const { geo: trunkGeo, crownOffset } = createCurvedPalmTrunkGeo();
+    const frondGeo = createArchedFrondGeo();
+
+    this.palmTrunkMat = new THREE.MeshStandardMaterial({
+      map: barkTex.albedo,
+      normalMap: barkTex.normal,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+      roughnessMap: barkTex.roughness,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+    this._patchPalmMaterial(this.palmTrunkMat, false);
+
+    this.palmFrondMat = new THREE.MeshStandardMaterial({
+      map: frondTex,
+      alphaTest: 0.36,
+      side: THREE.DoubleSide,
+      roughness: 0.58,
+      metalness: 0.06,
+    });
+    this._patchPalmMaterial(this.palmFrondMat, true);
 
     const trunkMats = [];
     const frondMats = [];
     const dummy = new THREE.Object3D();
+    const crownWorld = new THREE.Vector3();
+    const frondsPerPalm = 16;
 
     for (let i = 0; i < this.track.frames.length; i += 14) {
       const f = this.track.frames[i];
       if (f.inTunnel || f.onBridge) continue;
       const side = (f.u < 0.16 || f.u > 0.86) ? -1 : 1;
-      const p = f.pos.clone().addScaledVector(f.right, side * (this.track.halfWidth + 5.2));
+      const p = f.pos.clone().addScaledVector(f.right, side * (this.track.halfWidth + 5.6));
       if (p.y < 6.0) continue;
 
       const scale = 0.88 + (i % 4) * 0.11;
-      dummy.position.set(p.x, p.y + 4.3 * scale, p.z);
-      dummy.rotation.set(Math.sin(i) * 0.07, i * 1.1, Math.cos(i) * 0.07);
+      const yawBase = i * 1.37;
+      dummy.position.set(p.x, p.y - 0.3, p.z);
+      dummy.rotation.set(0, yawBase, 0);
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
       trunkMats.push(dummy.matrix.clone());
 
-      const crownY = p.y + 8.7 * scale;
-      for (let k = 0; k < 6; k++) {
-        const yaw = (k / 6) * Math.PI * 2 + i * 0.7;
-        dummy.position.set(p.x, crownY, p.z);
-        dummy.rotation.set(0.38 + (k % 2) * 0.16, yaw, 0, 'YXZ');
-        dummy.scale.set(scale, scale, scale);
+      // Compute exact world crown position at the top of the curved trunk
+      crownWorld.copy(crownOffset).multiplyScalar(scale).applyAxisAngle(new THREE.Vector3(0, 1, 0), yawBase).add(dummy.position);
+
+      // 16 arched feathered fronds arranged in 2 natural vertical tiers (upper crown + drooping lower ring)
+      for (let k = 0; k < frondsPerPalm; k++) {
+        const isUpper = k < 7;
+        const ringIdx = isUpper ? k : (k - 7);
+        const ringCount = isUpper ? 7 : 9;
+        const yaw = (ringIdx / ringCount) * Math.PI * 2 + yawBase + (isUpper ? 0.3 : 0.0);
+        const pitch = isUpper ? (-0.28 + (k % 2) * 0.12) : (0.14 + (k % 3) * 0.10);
+        const fScale = scale * (isUpper ? 0.86 : 1.06);
+
+        dummy.position.copy(crownWorld);
+        dummy.rotation.set(pitch, yaw, (k % 2 === 0 ? 1 : -1) * 0.08, 'YXZ');
+        dummy.scale.setScalar(fScale);
         dummy.updateMatrix();
         frondMats.push(dummy.matrix.clone());
       }
     }
 
     if (trunkMats.length > 0) {
-      const tInst = new THREE.InstancedMesh(trunkGeo, trunkMat, trunkMats.length);
+      const tInst = new THREE.InstancedMesh(trunkGeo, this.palmTrunkMat, trunkMats.length);
       trunkMats.forEach((m, i) => tInst.setMatrixAt(i, m));
+      tInst.frustumCulled = false;
       this.group.add(tInst);
 
-      const fInst = new THREE.InstancedMesh(frondGeo, frondMat, frondMats.length);
+      const fInst = new THREE.InstancedMesh(frondGeo, this.palmFrondMat, frondMats.length);
       frondMats.forEach((m, i) => fInst.setMatrixAt(i, m));
+      fInst.frustumCulled = false;
       this.group.add(fInst);
     }
   }
 
+  _buildVolcanoPeaks() {
+    // Dramatic smoking/erupting volcanic peaks on the distant ocean horizon (visible in VOLCANO mode)
+    this.volcanoGroup = new THREE.Group();
+    this.volcanoGroup.visible = false;
+
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x1a1110,
+      roughness: 0.94,
+      metalness: 0.06,
+      emissive: 0x3b0c04,
+      emissiveIntensity: 0.55,
+    });
+    this.volcanoLavaMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(3.2, 0.95, 0.15),
+    });
+    const smokeTex = createSoftDiscTexture('rgba(95, 42, 32, 0.65)', 'rgba(30, 12, 10, 0.0)');
+    this.volcanoPlumes = [];
+
+    const peaks = [
+      { x: 920, z: -680, r: 290, h: 310 },
+      { x: 1180, z: 80, r: 340, h: 380 },
+      { x: 860, z: 740, r: 260, h: 270 },
+      { x: -640, z: -860, r: 310, h: 340 },
+      { x: 240, z: -1020, r: 320, h: 350 },
+    ];
+
+    for (let i = 0; i < peaks.length; i++) {
+      const pk = peaks[i];
+      // Jagged volcanic cone with open caldera top
+      const coneGeo = new THREE.CylinderGeometry(pk.r * 0.14, pk.r, pk.h, 14, 4, false);
+      const pos = coneGeo.attributes.position;
+      for (let v = 0; v < pos.count; v++) {
+        const vx = pos.getX(v);
+        const vy = pos.getY(v);
+        const vz = pos.getZ(v);
+        const ang = Math.atan2(vz, vx);
+        const ridg = 1.0 + 0.14 * Math.sin(ang * 5.0 + i * 2.1) + 0.08 * Math.cos(ang * 9.0 + vy * 0.03);
+        pos.setX(v, vx * ridg);
+        pos.setZ(v, vz * ridg);
+      }
+      coneGeo.computeVertexNormals();
+      const cone = new THREE.Mesh(coneGeo, rockMat);
+      cone.position.set(pk.x, pk.h * 0.45 - 12, pk.z);
+      this.volcanoGroup.add(cone);
+
+      // Glowing molten lava caldera rim & crater pool
+      const crater = new THREE.Mesh(new THREE.CircleGeometry(pk.r * 0.15, 14), this.volcanoLavaMat);
+      crater.rotation.x = -Math.PI * 0.5;
+      crater.position.set(pk.x, pk.h * 0.95 - 11, pk.z);
+      this.volcanoGroup.add(crater);
+
+      // Rising smoking ash plumes above each caldera
+      for (let p = 0; p < 4; p++) {
+        const spMat = new THREE.SpriteMaterial({
+          map: smokeTex,
+          transparent: true,
+          opacity: 0.48,
+          depthWrite: false,
+        });
+        const sp = new THREE.Sprite(spMat);
+        sp.position.set(pk.x, pk.h * 0.98 + p * 46, pk.z);
+        sp.scale.set(95 + p * 38, 85 + p * 32, 1);
+        this.volcanoGroup.add(sp);
+        this.volcanoPlumes.push({
+          sprite: sp,
+          baseX: pk.x,
+          baseY: pk.h * 0.95,
+          baseZ: pk.z,
+          phase: (p / 4) + i * 0.19,
+        });
+      }
+    }
+
+    this.group.add(this.volcanoGroup);
+  }
+
+  _buildWeatherParticles() {
+    // 1. RAIN: 1,400 angled 3D raindrop streaks lit by headlights
+    const rainCount = 1400;
+    const rainPos = new Float32Array(rainCount * 6);
+    this.rainSeeds = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      const rx = (Math.random() - 0.5) * 85;
+      const ry = Math.random() * 38;
+      const rz = (Math.random() - 0.5) * 85;
+      this.rainSeeds[i * 3] = rx;
+      this.rainSeeds[i * 3 + 1] = ry;
+      this.rainSeeds[i * 3 + 2] = rz;
+      rainPos[i * 6] = rx;
+      rainPos[i * 6 + 1] = ry;
+      rainPos[i * 6 + 2] = rz;
+      rainPos[i * 6 + 3] = rx - 0.35;
+      rainPos[i * 6 + 4] = ry - 2.3;
+      rainPos[i * 6 + 5] = rz + 0.55;
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+    const rainMat = new THREE.LineBasicMaterial({
+      color: 0xc2dfff,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    this.rainLines = new THREE.LineSegments(rainGeo, rainMat);
+    this.rainLines.frustumCulled = false;
+    this.rainLines.visible = false;
+    this.scene.add(this.rainLines);
+
+    // 2. SNOW: 1,500 swirling 3D snowflakes
+    const snowCount = 1500;
+    const snowPos = new Float32Array(snowCount * 3);
+    this.snowSeeds = new Float32Array(snowCount * 3);
+    for (let i = 0; i < snowCount; i++) {
+      const sx = (Math.random() - 0.5) * 90;
+      const sy = Math.random() * 38;
+      const sz = (Math.random() - 0.5) * 90;
+      this.snowSeeds[i * 3] = sx;
+      this.snowSeeds[i * 3 + 1] = sy;
+      this.snowSeeds[i * 3 + 2] = sz;
+      snowPos[i * 3] = sx;
+      snowPos[i * 3 + 1] = sy;
+      snowPos[i * 3 + 2] = sz;
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    const snowMat = new THREE.PointsMaterial({
+      map: createSoftDiscTexture('rgba(240,248,255,0.95)', 'rgba(220,238,255,0)'),
+      size: 0.52,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    this.snowPoints = new THREE.Points(snowGeo, snowMat);
+    this.snowPoints.frustumCulled = false;
+    this.snowPoints.visible = false;
+    this.scene.add(this.snowPoints);
+
+    // 3. VOLCANO: 900 glowing falling/drifting embers & fiery ash
+    const emberCount = 900;
+    const emberPos = new Float32Array(emberCount * 3);
+    this.emberSeeds = new Float32Array(emberCount * 3);
+    for (let i = 0; i < emberCount; i++) {
+      const ex = (Math.random() - 0.5) * 95;
+      const ey = Math.random() * 36;
+      const ez = (Math.random() - 0.5) * 95;
+      this.emberSeeds[i * 3] = ex;
+      this.emberSeeds[i * 3 + 1] = ey;
+      this.emberSeeds[i * 3 + 2] = ez;
+      emberPos[i * 3] = ex;
+      emberPos[i * 3 + 1] = ey;
+      emberPos[i * 3 + 2] = ez;
+    }
+    const emberGeo = new THREE.BufferGeometry();
+    emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+    const emberMat = new THREE.PointsMaterial({
+      map: createSoftDiscTexture('rgba(255,165,45,1.0)', 'rgba(255,40,0,0)'),
+      color: new THREE.Color(2.4, 0.78, 0.16),
+      size: 0.62,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.emberPoints = new THREE.Points(emberGeo, emberMat);
+    this.emberPoints.frustumCulled = false;
+    this.emberPoints.visible = false;
+    this.scene.add(this.emberPoints);
+  }
+
+  setWeatherMode(mode) {
+    const valid = ['night', 'rain', 'snow', 'volcano', 'auto', 'day', 'sunset', 'clock'];
+    const m = valid.includes(mode) ? mode : 'night';
+    this.weatherMode = m;
+    this.cycleMode = m;
+    if (m === 'day') this.timeOfDay = 10.2;
+    else if (m === 'sunset') this.timeOfDay = 18.2;
+    else if (m === 'night' || m === 'rain' || m === 'snow' || m === 'volcano') this.timeOfDay = 23.2;
+    else if (m === 'auto') this.timeOfDay = 8.8;
+  }
+
   setCycleMode(mode) {
-    this.cycleMode = mode;
-    if (mode === 'day') this.timeOfDay = 10.2;
-    else if (mode === 'sunset') this.timeOfDay = 18.2;
-    else if (mode === 'night') this.timeOfDay = 23.2;
+    this.setWeatherMode(mode);
   }
 
   getTimeLabel() {
-    if (this.cycleMode === 'clock') {
+    if (this.weatherMode === 'night') return 'NIGHT';
+    if (this.weatherMode === 'rain') return 'RAIN';
+    if (this.weatherMode === 'snow') return 'SNOW';
+    if (this.weatherMode === 'volcano') return 'VOLCANO';
+    if (this.weatherMode === 'day') return 'DAY';
+    if (this.weatherMode === 'sunset') return 'SUNSET';
+    if (this.weatherMode === 'clock') {
       const h = Math.floor(this.timeOfDay);
       const m = Math.floor((this.timeOfDay - h) * 60);
       return `CLK ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
     }
-    if (this.cycleMode === 'day') return 'DAY';
-    if (this.cycleMode === 'sunset') return 'SUNSET';
-    if (this.cycleMode === 'night') return 'NIGHT';
-    // Auto mode displays live phase
     if (this.nightFactor > 0.55) return 'AUTO • NIGHT';
     if (this.sunsetFactor > 0.45) return this.timeOfDay < 12 ? 'AUTO • DAWN' : 'AUTO • SUNSET';
     return 'AUTO • DAY';
   }
 
+  getEnvMapKey() {
+    if (this.weatherMode === 'volcano') return 'volcano';
+    if (this.weatherMode === 'snow') return 'snow';
+    if (this.weatherMode === 'rain') return 'rain';
+    if (this.nightFactor > 0.5) return 'night';
+    if (this.sunsetFactor > 0.4) return 'sunset';
+    return 'day';
+  }
+
+  setQualityPreset(preset) {
+    const isMax = preset === 'ultra_max';
+    const isLow = preset === 'lite';
+    const shadowSize = isMax ? 2048 : (preset === 'ultra' ? 1024 : 512);
+    if (this.sunLight && this.sunLight.shadow && this.sunLight.shadow.mapSize.x !== shadowSize) {
+      this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    // Scale weather particle density cleanly by tier (ULTRA MAX uses full dense volume)
+    if (this.rainLines) {
+      const maxVerts = this.rainLines.geometry.attributes.position.count;
+      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      this.rainLines.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
+    }
+    if (this.snowPoints) {
+      const maxVerts = this.snowPoints.geometry.attributes.position.count;
+      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      this.snowPoints.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
+    }
+    if (this.emberPoints) {
+      const maxVerts = this.emberPoints.geometry.attributes.position.count;
+      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      this.emberPoints.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
+    }
+  }
+
   update(dt, elapsed, cameraPos, playerPos) {
-    // Advance Dynamic Auto Day-Night Cycle (or sync device clock)
-    if (this.cycleMode === 'auto') {
+    const mode = this.weatherMode;
+    const isRain = mode === 'rain';
+    const isSnow = mode === 'snow';
+    const isVolcano = mode === 'volcano';
+
+    if (mode === 'auto') {
       this.timeOfDay = (this.timeOfDay + dt * this.cycleSpeed) % 24;
-    } else if (this.cycleMode === 'clock') {
+    } else if (mode === 'clock') {
       const now = new Date();
       this.timeOfDay = now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
     }
 
-    // Compute Sun Elevation & Azimuth smoothly across 0..24h
-    // 6:00 sunrise (east +x), 12:00 zenith, 18:00 sunset (west/ocean), 0:00 midnight
     const sunAngle = ((this.timeOfDay - 6.0) / 24.0) * Math.PI * 2;
     const sunY = Math.sin(sunAngle) * 0.72;
     const sunX = Math.cos(sunAngle) * 0.85;
     const sunZ = -0.52;
     this.sunDir.set(sunX, sunY, sunZ).normalize();
 
-    // Blend factors for Morning/Day, Golden Sunset/Dawn, and Starry Aurora Night
     const dayRaw = THREE.MathUtils.smoothstep(sunY, 0.08, 0.34);
     const nightRaw = 1.0 - THREE.MathUtils.smoothstep(sunY, -0.18, 0.04);
     const sunsetRaw = Math.max(0, 1.0 - dayRaw - nightRaw);
     const sum = dayRaw + sunsetRaw + nightRaw || 1;
-    this.dayFactor = dayRaw / sum;
-    this.sunsetFactor = sunsetRaw / sum;
-    this.nightFactor = nightRaw / sum;
+    this.dayFactor = (isRain || isSnow || isVolcano) ? 0 : (dayRaw / sum);
+    this.sunsetFactor = (isRain || isSnow || isVolcano) ? 0 : (sunsetRaw / sum);
+    this.nightFactor = (isRain || isSnow || isVolcano) ? 1 : (nightRaw / sum);
+
+    // Occasional distant lightning flashes in RAIN storm mode
+    if (isRain) {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningFlash = 0.85 + Math.random() * 0.35;
+        this.lightningTimer = 4.2 + Math.random() * 5.8;
+      }
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.8);
+    } else {
+      this.lightningFlash = 0;
+    }
 
     const blendRGB = (out, c1, w1, c2, w2, c3, w3) => {
       out.setRGB(
@@ -937,30 +1691,50 @@ export class CoastalEnvironment {
       return out;
     };
 
-    // Update Sky Dome
+    // 1. Update Sky Dome
     this.skyMesh.position.copy(cameraPos);
     this.skyUniforms.uTime.value = elapsed;
     this.skyUniforms.uSunDir.value.copy(this.sunDir);
     this.skyUniforms.uDayFactor.value = this.dayFactor;
     this.skyUniforms.uSunsetFactor.value = this.sunsetFactor;
     this.skyUniforms.uNightFactor.value = this.nightFactor;
+    // Aurora ONLY in SNOW mode (NEVER in default NIGHT!)
+    this.skyUniforms.uAuroraStrength.value = isSnow ? 1.0 : 0.0;
+    this.skyUniforms.uRainFactor.value = isRain ? 1.0 : 0.0;
+    this.skyUniforms.uSnowFactor.value = isSnow ? 1.0 : 0.0;
+    this.skyUniforms.uVolcanoFactor.value = isVolcano ? 1.0 : 0.0;
+    this.skyUniforms.uLightning.value = this.lightningFlash;
 
-    // Compute cohesive Soft Coastal Horizon Fog (warm golden sunset mist + crisp zero-haze obsidian night!)
+    // 2. Cohesive Fog & Atmosphere Colors
     const fogDay = new THREE.Color(0x90c4f0);
     const fogSunset = new THREE.Color(0xdd8252);
     const fogNight = new THREE.Color(0x030712);
-    const fogColor = blendRGB(new THREE.Color(), fogDay, this.dayFactor, fogSunset, this.sunsetFactor, fogNight, this.nightFactor);
+    let fogColor = blendRGB(new THREE.Color(), fogDay, this.dayFactor, fogSunset, this.sunsetFactor, fogNight, this.nightFactor);
+    let fogDensity = 0.00054 * this.dayFactor + 0.00080 * this.sunsetFactor + 0.00032 * this.nightFactor;
+
+    if (isRain) {
+      fogColor.setHex(0x0d1522);
+      fogDensity = 0.00115;
+    } else if (isSnow) {
+      fogColor.setHex(0x162436);
+      fogDensity = 0.00125;
+    } else if (isVolcano) {
+      fogColor.setHex(0x3a1208);
+      fogDensity = 0.00092;
+    }
 
     this.scene.fog.color.copy(fogColor);
-    const fogDensity = 0.00054 * this.dayFactor + 0.00080 * this.sunsetFactor + 0.00030 * this.nightFactor;
     this.scene.fog.density = fogDensity;
 
-    // Update Ocean Uniforms
+    // 3. Update Ocean / Molten Lava Ocean
     this.oceanUniforms.uTime.value = elapsed;
     this.oceanUniforms.uSunDir.value.copy(this.sunDir);
     this.oceanUniforms.uDayFactor.value = this.dayFactor;
     this.oceanUniforms.uSunsetFactor.value = this.sunsetFactor;
     this.oceanUniforms.uNightFactor.value = this.nightFactor;
+    this.oceanUniforms.uSnowFactor.value = isSnow ? 1.0 : 0.0;
+    this.oceanUniforms.uRainFactor.value = isRain ? 1.0 : 0.0;
+    this.oceanUniforms.uVolcanoFactor.value = isVolcano ? 1.0 : 0.0;
     this.oceanUniforms.uFogColor.value.copy(fogColor);
     this.oceanUniforms.uFogDensity.value = fogDensity;
 
@@ -968,57 +1742,183 @@ export class CoastalEnvironment {
       this.oceanUniforms.uSkyHorizon.value,
       new THREE.Color(0x8ecaff), this.dayFactor,
       new THREE.Color(0xf58442), this.sunsetFactor,
-      new THREE.Color(0x040a18), this.nightFactor
+      new THREE.Color(isSnow ? 0x162c42 : (isRain ? 0x101a28 : 0x040a18)), this.nightFactor
     );
-
     blendRGB(
       this.oceanUniforms.uSkyZenith.value,
       new THREE.Color(0x1656c6), this.dayFactor,
       new THREE.Color(0x28275c), this.sunsetFactor,
-      new THREE.Color(0x01030a), this.nightFactor
+      new THREE.Color(isSnow ? 0x061022 : 0x01030a), this.nightFactor
     );
 
-    // Update Directional Sun/Moon Shadow Light following player
+    // 4. Directional & Hemisphere Lighting
     const activeDir = this.nightFactor > 0.65 ? this.moonDir : this.sunDir;
     this.sunLight.position.copy(playerPos).addScaledVector(activeDir, 145);
     this.sunLight.target.position.copy(playerPos);
     this.sunLight.target.updateMatrixWorld();
 
-    blendRGB(
-      this.sunLight.color,
-      new THREE.Color(0xfff5e2), this.dayFactor,
-      new THREE.Color(0xff9248), this.sunsetFactor,
-      new THREE.Color(0x7aa8ff), this.nightFactor
-    );
+    if (isVolcano) {
+      this.sunLight.color.setHex(0xff6b26);
+      this.sunLight.intensity = 2.1 + Math.sin(elapsed * 3.1) * 0.25;
+      this.hemiLight.color.setHex(0xff521c);
+      this.hemiLight.groundColor.setHex(0x4a1208);
+      this.hemiLight.intensity = 0.95;
+    } else if (isSnow) {
+      this.sunLight.color.setHex(0xb6dcff);
+      this.sunLight.intensity = 1.15;
+      this.hemiLight.color.setHex(0x5288b0);
+      this.hemiLight.groundColor.setHex(0x3a4d62);
+      this.hemiLight.intensity = 0.85;
+    } else if (isRain) {
+      this.sunLight.color.setHex(this.lightningFlash > 0.15 ? 0xd8ecff : 0x6288bc);
+      this.sunLight.intensity = 0.72 + this.lightningFlash * 3.4;
+      this.hemiLight.color.setHex(0x2c4466);
+      this.hemiLight.groundColor.setHex(0x101824);
+      this.hemiLight.intensity = 0.65 + this.lightningFlash * 1.1;
+    } else {
+      blendRGB(
+        this.sunLight.color,
+        new THREE.Color(0xfff5e2), this.dayFactor,
+        new THREE.Color(0xff9248), this.sunsetFactor,
+        new THREE.Color(0x88b4ff), this.nightFactor
+      );
+      this.sunLight.intensity = 2.9 * this.dayFactor + 2.2 * this.sunsetFactor + 0.84 * this.nightFactor;
 
-    this.sunLight.intensity = 2.9 * this.dayFactor + 2.2 * this.sunsetFactor + 0.72 * this.nightFactor;
+      blendRGB(
+        this.hemiLight.color,
+        new THREE.Color(0x98ceff), this.dayFactor,
+        new THREE.Color(0xff9b6a), this.sunsetFactor,
+        new THREE.Color(0x263c60), this.nightFactor
+      );
+      blendRGB(
+        this.hemiLight.groundColor,
+        new THREE.Color(0x2a3340), this.dayFactor,
+        new THREE.Color(0x241c24), this.sunsetFactor,
+        new THREE.Color(0x101622), this.nightFactor
+      );
+      this.hemiLight.intensity = 0.85 * this.dayFactor + 0.65 * this.sunsetFactor + 0.56 * this.nightFactor;
+    }
 
-    // Hemisphere fill light (gives rich Aurora teal/blue ambient bounce at night!)
-    blendRGB(
-      this.hemiLight.color,
-      new THREE.Color(0x98ceff), this.dayFactor,
-      new THREE.Color(0xff9b6a), this.sunsetFactor,
-      new THREE.Color(0x226878), this.nightFactor
-    );
-    blendRGB(
-      this.hemiLight.groundColor,
-      new THREE.Color(0x2a3340), this.dayFactor,
-      new THREE.Color(0x241c24), this.sunsetFactor,
-      new THREE.Color(0x121826), this.nightFactor
-    );
-    this.hemiLight.intensity = 0.85 * this.dayFactor + 0.65 * this.sunsetFactor + 0.58 * this.nightFactor;
-
-    // Modulate City Skyline illuminated night windows & neon trims
-    const cityWindowGlow = this.nightFactor * 2.15 + this.sunsetFactor * 0.95;
+    // 5. Skyscrapers, Rooftop Beacons, Terrain & Palms Weather Reactivity
+    const cityWindowGlow = this.nightFactor * 1.95 + this.sunsetFactor * 0.95;
+    const envBoost = isVolcano ? 2.2 : (isRain ? 2.0 : 1.75);
     for (const m of this.buildingNightMaterials) {
       m.emissiveIntensity = cityWindowGlow;
+      m.envMapIntensity = envBoost;
     }
-    const neonGlow = 0.12 + this.nightFactor * 2.8 + this.sunsetFactor * 1.25;
+    const neonGlow = 0.14 + this.nightFactor * 2.4 + this.sunsetFactor * 1.25;
     for (const m of this.cityGlowMaterials) {
       m.emissiveIntensity = neonGlow;
     }
+    // Blinking red aviation beacons on tower antennas
+    for (let i = 0; i < this.beaconMaterials.length; i++) {
+      const blink = Math.sin(elapsed * 3.4 + i * 2.1) > 0.15 ? 4.2 : 0.35;
+      this.beaconMaterials[i].emissiveIntensity = blink;
+    }
 
-    // Update track streetlamps & wet reflection responsiveness
-    this.track.updateTimeOfDay(this.nightFactor, this.sunsetFactor);
+    if (this.roofMaterial) {
+      this.roofMaterial.color.setHex(isSnow ? 0xdce9f7 : (isVolcano ? 0x261410 : 0x202732));
+    }
+    if (this.landMaterial) {
+      this.landMaterial.color.setHex(isSnow ? 0xb4c8dc : (isVolcano ? 0x1d110e : 0x222a34));
+    }
+    if (this.sandMaterial) {
+      this.sandMaterial.color.setHex(isSnow ? 0xd8e8f8 : (isVolcano ? 0x2e1712 : 0xcab68c));
+    }
+
+    // Palm sway + weather uniforms
+    this.palmShaderUniforms.uWindTime.value = elapsed * (isRain ? 1.75 : (isSnow ? 1.45 : 1.0));
+    this.palmShaderUniforms.uSnowAmount.value = isSnow ? 1.0 : 0.0;
+    this.palmShaderUniforms.uVolcanoAmount.value = isVolcano ? 1.0 : 0.0;
+    this.palmShaderUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
+    if (this.palmFrondMat) {
+      this.palmFrondMat.roughness = isRain ? 0.24 : (isSnow ? 0.72 : 0.58);
+    }
+
+    // 6. Volcanic Horizon Peaks & Rising Plumes
+    this.volcanoGroup.visible = isVolcano;
+    if (isVolcano) {
+      const pulse = 0.85 + 0.22 * Math.sin(elapsed * 3.8);
+      this.volcanoLavaMat.color.setRGB(3.2 * pulse, 0.95 * pulse, 0.15 * pulse);
+      for (const pl of this.volcanoPlumes) {
+        const cycle = (elapsed * 0.07 + pl.phase) % 1.0;
+        pl.sprite.position.set(
+          pl.baseX + Math.sin(elapsed * 0.4 + pl.phase * 6.0) * 28 + cycle * 45,
+          pl.baseY + cycle * 210,
+          pl.baseZ - cycle * 30
+        );
+        const s = 90 + cycle * 150;
+        pl.sprite.scale.set(s, s * 0.85, 1);
+        pl.sprite.material.opacity = Math.sin(cycle * Math.PI) * 0.52;
+      }
+    }
+
+    // 7. 3D Weather Particle Volumes (RAIN streaks / SNOW flakes / VOLCANO embers) centered around camera
+    this.rainLines.visible = isRain;
+    this.snowPoints.visible = isSnow;
+    this.emberPoints.visible = isVolcano;
+
+    if (isRain) {
+      const posAttr = this.rainLines.geometry.attributes.position;
+      const arr = posAttr.array;
+      const fall = (elapsed * 52.0) % 38.0;
+      const cx = cameraPos.x;
+      const cy = cameraPos.y - 6.0;
+      const cz = cameraPos.z;
+      const count = this.rainSeeds.length / 3;
+      for (let i = 0; i < count; i++) {
+        const sx = this.rainSeeds[i * 3];
+        const sy = ((this.rainSeeds[i * 3 + 1] - fall) % 38.0 + 38.0) % 38.0;
+        const sz = this.rainSeeds[i * 3 + 2];
+        const px = cx + sx;
+        const py = cy + sy;
+        const pz = cz + sz;
+        const b = i * 6;
+        arr[b] = px;
+        arr[b + 1] = py;
+        arr[b + 2] = pz;
+        arr[b + 3] = px - 0.38;
+        arr[b + 4] = py - 2.35;
+        arr[b + 5] = pz + 0.62;
+      }
+      posAttr.needsUpdate = true;
+    } else if (isSnow) {
+      const posAttr = this.snowPoints.geometry.attributes.position;
+      const arr = posAttr.array;
+      const fall = (elapsed * 7.5) % 38.0;
+      const cx = cameraPos.x;
+      const cy = cameraPos.y - 5.0;
+      const cz = cameraPos.z;
+      const count = this.snowSeeds.length / 3;
+      for (let i = 0; i < count; i++) {
+        const sx = this.snowSeeds[i * 3] + Math.sin(elapsed * 1.6 + i) * 1.8;
+        const sy = ((this.snowSeeds[i * 3 + 1] - fall) % 38.0 + 38.0) % 38.0;
+        const sz = this.snowSeeds[i * 3 + 2] + Math.cos(elapsed * 1.3 + i * 0.7) * 1.8;
+        arr[i * 3] = cx + sx;
+        arr[i * 3 + 1] = cy + sy;
+        arr[i * 3 + 2] = cz + sz;
+      }
+      posAttr.needsUpdate = true;
+    } else if (isVolcano) {
+      const posAttr = this.emberPoints.geometry.attributes.position;
+      const arr = posAttr.array;
+      const drift = (elapsed * 5.2) % 36.0;
+      const cx = cameraPos.x;
+      const cy = cameraPos.y - 5.0;
+      const cz = cameraPos.z;
+      const count = this.emberSeeds.length / 3;
+      for (let i = 0; i < count; i++) {
+        const sx = this.emberSeeds[i * 3] + Math.sin(elapsed * 1.8 + i * 1.3) * 2.4;
+        const sy = ((this.emberSeeds[i * 3 + 1] - drift) % 36.0 + 36.0) % 36.0;
+        const sz = this.emberSeeds[i * 3 + 2] + Math.cos(elapsed * 1.5 + i) * 2.4;
+        arr[i * 3] = cx + sx;
+        arr[i * 3 + 1] = cy + sy;
+        arr[i * 3 + 2] = cz + sz;
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    // 8. Update track streetlamps, curbs, bridge cables & wet asphalt
+    this.track.updateTimeOfDay(this.nightFactor, this.sunsetFactor, mode, elapsed);
   }
 }

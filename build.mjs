@@ -76,7 +76,9 @@ const finalHtml = template.replace(
 );
 
 const outFile = path.join(DIST_DIR, 'index.html');
+const rootOutFile = path.join(ROOT, 'index.html');
 fs.writeFileSync(outFile, finalHtml, 'utf8');
+fs.writeFileSync(rootOutFile, finalHtml, 'utf8');
 
 const sizeKb = (Buffer.byteLength(finalHtml, 'utf8') / 1024).toFixed(1);
-console.log(`Built 100% offline standalone bundle: ${outFile} (${sizeKb} KB)`);
+console.log(`Built 100% offline standalone bundle: ${outFile} & ${rootOutFile} (${sizeKb} KB)`);

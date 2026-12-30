@@ -32,6 +32,9 @@ const PUDDLE_FRAGMENT_SHADER = /* glsl */ `
   uniform float uNightFactor;
   uniform float uSunsetFactor;
   uniform float uOpacityScale;
+  uniform float uRainFactor;
+  uniform float uSnowFactor;
+  uniform float uVolcanoFactor;
 
   varying vec4 vReflUv;
   varying vec3 vWorldPos;
@@ -55,12 +58,13 @@ const PUDDLE_FRAGMENT_SHADER = /* glsl */ `
     float mask = smoothstep(1.0, 0.18, vEdge) * distFade * planeFade * uOpacityScale;
     if (mask < 0.01) discard;
 
-    // Fine wet-tarmac micro-grain + subtle surface water ripples
+    // Fine wet-tarmac micro-grain + surface water ripples (amplified in RAIN storm)
     vec2 p = vWorldPos.xz;
     float grain = (hash21(floor(p * 14.0)) - 0.5) * 0.0022;
-    float ripX = sin(p.x * 2.2 + uTime * 1.6 + vSeed * 6.28) * cos(p.y * 1.9 - uTime * 1.3);
-    float ripY = cos(p.x * 2.5 - uTime * 1.4 + vSeed * 3.14) * sin(p.y * 2.2 + uTime * 1.7);
-    float rippleStrength = (0.0018 + abs(grain)) * (1.0 - smoothstep(12.0, 85.0, dist)) * max(vReflUv.w, 0.2);
+    float rainBoost = 1.0 + uRainFactor * 1.45;
+    float ripX = sin(p.x * 2.2 * rainBoost + uTime * (1.6 + uRainFactor * 3.5) + vSeed * 6.28) * cos(p.y * 1.9 - uTime * 1.3);
+    float ripY = cos(p.x * 2.5 - uTime * (1.4 + uRainFactor * 3.0) + vSeed * 3.14) * sin(p.y * 2.2 + uTime * 1.7);
+    float rippleStrength = (0.0018 + uRainFactor * 0.0022 + abs(grain)) * (1.0 - smoothstep(12.0, 85.0, dist)) * max(vReflUv.w, 0.2);
 
     vec4 projUv = vReflUv;
     projUv.x += (ripX * rippleStrength + grain * 0.8);
@@ -69,18 +73,20 @@ const PUDDLE_FRAGMENT_SHADER = /* glsl */ `
     if (projUv.w <= 0.001) discard;
     vec3 reflCol = texture2DProj(tReflect, projUv).rgb;
 
-    // Realistic Fresnel on damp charcoal asphalt (blends cleanly at ~38% opacity over dark tarmac!)
+    // Realistic Fresnel on damp charcoal asphalt
     float NdotV = clamp(dot(normalize(vWorldNormal), V), 0.0, 1.0);
     float fresnel = 0.28 + 0.72 * pow(1.0 - NdotV, 2.6);
 
-    // Slight dark wet-tarmac tint + crisp HDR reflection boost at night/sunset (taillights, lamps, neon!)
+    // Weather-aware reflection tint (crisp night/rain, frosty snow, fiery volcano glow)
     vec3 wetTint = mix(vec3(0.76, 0.80, 0.86), vec3(1.12, 1.08, 1.15), uNightFactor + uSunsetFactor * 0.5);
+    wetTint = mix(wetTint, vec3(0.85, 0.94, 1.08), uSnowFactor);
+    wetTint = mix(wetTint, vec3(1.32, 0.78, 0.52), uVolcanoFactor);
     vec3 finalCol = reflCol * wetTint;
 
-    // Blend Reflector at ~38% opacity (34% steep -> ~42% grazing) so dark charcoal tarmac & lane markings stay crisp!
-    float baseBlend = 0.34 + 0.10 * fresnel + uNightFactor * 0.06;
+    // Blend Reflector (~38% in NIGHT, deeper ~54% in RAIN, subtle ~22% icy sheen in SNOW)
+    float baseBlend = 0.34 + 0.10 * fresnel + uNightFactor * 0.06 + uRainFactor * 0.16 - uSnowFactor * 0.14;
     float alpha = mask * baseBlend;
-    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.44));
+    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.58));
   }
 `;
 
@@ -235,6 +241,9 @@ export class MirrorPuddleSystem {
         uNightFactor: { value: 0 },
         uSunsetFactor: { value: 0 },
         uOpacityScale: { value: 1.0 },
+        uRainFactor: { value: 0.0 },
+        uSnowFactor: { value: 0.0 },
+        uVolcanoFactor: { value: 0.0 },
       },
       transparent: true,
       depthWrite: false,
@@ -311,14 +320,14 @@ export class MirrorPuddleSystem {
     this.puddleMesh.visible = true;
     if (this.reflector) this.reflector.visible = true;
 
-    const targetSize = isSoftware ? 256 : (preset === 'ultra' ? 512 : 384);
+    const targetSize = isSoftware ? 256 : ((preset === 'ultra' || preset === 'ultra_max') ? 512 : 384);
     if (targetSize !== this.texSize) {
       this.texSize = targetSize;
       this._buildReflector(targetSize);
     }
   }
 
-  update(elapsed, playerSample, nightFactor, sunsetFactor) {
+  update(elapsed, playerSample, nightFactor, sunsetFactor, weatherMode = 'night') {
     if (!this.enabled || !playerSample) return;
 
     // Position the Reflector plane right on the road plane beneath the car / immediate foreground
@@ -336,5 +345,8 @@ export class MirrorPuddleSystem {
     u.uPlaneY.value = f.pos.y;
     u.uNightFactor.value = nightFactor;
     u.uSunsetFactor.value = sunsetFactor;
+    u.uRainFactor.value = weatherMode === 'rain' ? 1.0 : 0.0;
+    u.uSnowFactor.value = weatherMode === 'snow' ? 1.0 : 0.0;
+    u.uVolcanoFactor.value = weatherMode === 'volcano' ? 1.0 : 0.0;
   }
 }

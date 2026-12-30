@@ -217,6 +217,45 @@
       color: #ffcf68;
     }
 
+    #hud-taxi {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding-left: 8px;
+      border-left: 1px solid rgba(226, 188, 102, 0.28);
+      font-variant-numeric: tabular-nums;
+    }
+    .taxi-col {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      white-space: nowrap;
+    }
+    #hud-taxi-dest {
+      color: #46ff98;
+    }
+    #hud-taxi-meta {
+      color: #ffdc82;
+    }
+
+    /* Sleek Semi-Transparent Corner Minimap / Radar */
+    #hud-minimap {
+      position: absolute;
+      top: calc(max(10px, env(safe-area-inset-top)) + 40px);
+      right: max(12px, env(safe-area-inset-right));
+      width: 112px;
+      height: 112px;
+      border-radius: 14px;
+      background: rgba(8, 12, 20, 0.34);
+      border: 1px solid rgba(226, 188, 102, 0.42);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      pointer-events: none;
+    }
+
     /* Top-Right Compact Pills */
     .hud-actions {
       display: flex;
@@ -239,6 +278,11 @@
       border-color: rgba(255, 96, 88, 0.82);
       background: rgba(180, 28, 36, 0.34);
       color: #ffd8d4;
+    }
+    .pill-btn.taxi-active {
+      border-color: rgba(255, 214, 72, 0.88);
+      background: rgba(196, 148, 22, 0.34);
+      color: #fff2be;
     }
     .pill-btn.muted-state {
       border-color: rgba(255, 130, 120, 0.55);
@@ -741,8 +785,9 @@
 
     <div class="launch-footer">
       <div class="mode-row">
-        <button class="chip-btn selected" data-mode="race">PURE RACE (6 CARS)</button>
+        <button class="chip-btn selected" data-mode="race">PURE RACE</button>
         <button class="chip-btn" data-mode="chase">POLICE CHASE</button>
+        <button class="chip-btn" data-mode="taxi">TAXI FARE</button>
       </div>
 
       <div class="swatch-row" title="Supercar Paint Finish">
@@ -755,7 +800,7 @@
       </div>
 
       <button id="btn-start-drive">RACE</button>
-      <div class="controls-hint">TOUCH CORNERS OR WASD / ARROWS &bull; SHIFT N2O &bull; C CAM &bull; T SKY &bull; M MUTE &bull; P PAUSE</div>
+      <div class="controls-hint">TOUCH CORNERS OR WASD / ARROWS &bull; SHIFT N2O &bull; C CAM &bull; T WEATHER &bull; M MUTE &bull; P PAUSE</div>
     </div>
   </div>
 
@@ -786,16 +831,25 @@
           <div id="hud-stars">★☆☆☆☆</div>
           <div id="hud-bust-wrap"><div id="hud-bust-fill"></div></div>
         </div>
+
+        <div id="hud-taxi">
+          <div class="taxi-col">
+            <span id="hud-taxi-dest">PICKUP • 150M</span>
+            <span id="hud-taxi-meta">$0 • 22.0S • ×1</span>
+          </div>
+        </div>
       </div>
 
       <div class="hud-actions">
-        <button id="btn-mode" class="glass-btn pill-btn" title="Toggle Race / Police Chase"><span id="btn-mode-label">RACE</span></button>
-        <button id="btn-time" class="glass-btn pill-btn"><span id="btn-time-label">AUTO • DAY</span></button>
+        <button id="btn-mode" class="glass-btn pill-btn" title="Cycle Mode: RACE -> CHASE -> TAXI"><span id="btn-mode-label">RACE</span></button>
+        <button id="btn-time" class="glass-btn pill-btn" title="Cycle World / Weather Mode"><span id="btn-time-label">NIGHT</span></button>
         <button id="btn-cam" class="glass-btn pill-btn"><span id="btn-cam-label">CAM</span></button>
         <button id="btn-mute-top" class="glass-btn pill-btn" aria-label="Toggle Audio"><span id="btn-mute-label">SFX</span></button>
         <button id="btn-pause" class="glass-btn icon-btn" aria-label="Pause">II</button>
       </div>
     </div>
+
+    <canvas id="hud-minimap" width="132" height="132" aria-label="Track Minimap"></canvas>
 
     <div id="hud-toast">6-CAR COASTAL RACE • GO!</div>
 
@@ -849,6 +903,7 @@
         <div class="setting-row">
           <button class="chip-btn selected" data-mode="race">PURE RACE (6 CARS)</button>
           <button class="chip-btn" data-mode="chase">POLICE CHASE</button>
+          <button class="chip-btn" data-mode="taxi">TAXI FARE</button>
         </div>
       </div>
 
@@ -867,20 +922,21 @@
       <div class="setting-group">
         <span class="setting-label">Graphics Preset</span>
         <div class="setting-row">
-          <button class="chip-btn" data-quality="lite">LITE</button>
-          <button class="chip-btn selected" data-quality="high">HIGH</button>
+          <button class="chip-btn" data-quality="lite">LOW</button>
+          <button class="chip-btn" data-quality="high">HIGH</button>
           <button class="chip-btn" data-quality="ultra">ULTRA</button>
+          <button class="chip-btn selected" data-quality="ultra_max">ULTRA MAX</button>
         </div>
       </div>
 
       <div class="setting-group">
-        <span class="setting-label">Dynamic Sky &amp; Cycle</span>
+        <span class="setting-label">World / Weather Mode</span>
         <div class="setting-row">
-          <button class="chip-btn selected" data-tod="auto">AUTO CYCLE</button>
-          <button class="chip-btn" data-tod="clock">DEVICE CLOCK</button>
-          <button class="chip-btn" data-tod="day">MORNING</button>
-          <button class="chip-btn" data-tod="sunset">SUNSET</button>
-          <button class="chip-btn" data-tod="night">AURORA NIGHT</button>
+          <button class="chip-btn selected" data-tod="night">NIGHT</button>
+          <button class="chip-btn" data-tod="rain">RAIN</button>
+          <button class="chip-btn" data-tod="snow">SNOW</button>
+          <button class="chip-btn" data-tod="volcano">VOLCANO</button>
+          <button class="chip-btn" data-tod="auto">AUTO 24H</button>
         </div>
       </div>
 

@@ -306,10 +306,14 @@ export class CinematicPostPipeline {
       this.enabled = true;
       this.bloomScale = 0.45;
       this.blurPasses = 1;
-    } else {
-      // ultra
+    } else if (preset === 'ultra') {
       this.enabled = true;
       this.bloomScale = 0.55;
+      this.blurPasses = 2;
+    } else {
+      // ultra_max
+      this.enabled = true;
+      this.bloomScale = 0.62;
       this.blurPasses = 2;
     }
     this.resize(width, height);
@@ -575,7 +579,7 @@ export class RacingVFXSystem {
     p.sprite.visible = true;
   }
 
-  emitSpray(worldPos, carVel, speedRatio = 0.6) {
+  emitSpray(worldPos, carVel, speedRatio = 0.6, tintHex = 0xd8ecfa) {
     const p = this.sprayParticles[this.sprayCursor];
     this.sprayCursor = (this.sprayCursor + 1) % this.sprayParticles.length;
 
@@ -587,7 +591,8 @@ export class RacingVFXSystem {
     p.age = 0;
     p.life = 0.28 + Math.random() * 0.18;
     p.startScale = 0.42 + speedRatio * 0.35;
-    p.baseOpacity = 0.16 + speedRatio * 0.16;
+    p.baseOpacity = Math.min(0.42, 0.15 + speedRatio * 0.16);
+    p.sprite.material.color.setHex(tintHex);
     p.sprite.scale.setScalar(p.startScale);
     p.sprite.material.opacity = p.baseOpacity;
     p.sprite.visible = true;
@@ -620,7 +625,7 @@ export class RacingVFXSystem {
     m.visible = true;
   }
 
-  update(dt, player, rivals = null, cameraPos = null) {
+  update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night') {
     // 1. Emit rear tire drift smoke & persistent dark skid marks
     if (player.grounded && player.driftSlip > 0.24 && player.speedKmh > 32) {
       this.smokeEmitAccum += dt * (28 * player.driftSlip);
@@ -642,35 +647,42 @@ export class RacingVFXSystem {
       }
     }
 
-    // 2. Light wet-road tire water spray behind player car
-    if (player.grounded && player.speedKmh > 65) {
-      const spdRatio = THREE.MathUtils.clamp((player.speedKmh - 65) / 240, 0.15, 1.0);
-      this.sprayEmitAccum += dt * (16 + spdRatio * 22);
-      if (this.sprayEmitAccum >= 1) {
-        this.sprayEmitAccum = 0;
+    // 2. Weather-aware wet-road tire water spray / frosty snow mist behind player car
+    const isRain = weatherMode === 'rain';
+    const isSnow = weatherMode === 'snow';
+    const isVolcano = weatherMode === 'volcano';
+    const sprayRateMult = isRain ? 1.85 : (isSnow ? 1.45 : (isVolcano ? 0.65 : 1.0));
+    const sprayOpBoost = isRain ? 1.35 : (isSnow ? 1.25 : 0.92);
+    const sprayTint = isSnow ? 0xeef8ff : (isVolcano ? 0xff9a66 : 0xd8ecfa);
+
+    if (player.grounded && player.speedKmh > 55) {
+      const spdRatio = THREE.MathUtils.clamp((player.speedKmh - 55) / 230, 0.18, 1.0);
+      this.sprayEmitAccum += dt * (16 + spdRatio * 24) * sprayRateMult;
+      while (this.sprayEmitAccum >= 1) {
+        this.sprayEmitAccum -= 1;
         const lSpray = new THREE.Vector3(-0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
         const rSpray = new THREE.Vector3(0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
-        this.emitSpray(lSpray, player.vel, spdRatio);
-        this.emitSpray(rSpray, player.vel, spdRatio);
+        this.emitSpray(lSpray, player.vel, spdRatio * sprayOpBoost, sprayTint);
+        this.emitSpray(rSpray, player.vel, spdRatio * sprayOpBoost, sprayTint);
       }
     }
 
-    // 2b. Light wet-road tire water spray behind nearby AI rival supercars (within 80m for 60 FPS)
+    // 2b. Wet-road water spray / frosty mist behind nearby AI rival supercars (within 95m)
     if (rivals && rivals.length > 0 && cameraPos) {
-      this.rivalSprayAccum += dt * 18;
+      this.rivalSprayAccum += dt * 18 * sprayRateMult;
       if (this.rivalSprayAccum >= 1) {
         this.rivalSprayAccum = 0;
         const tmpVel = new THREE.Vector3();
         for (let i = 0; i < rivals.length; i++) {
           const r = rivals[i];
-          if (!r.model.root.visible || r.speed < 18) continue;
-          if (r.pos.distanceToSquared(cameraPos) > 6400) continue; // > 80m skip
-          const spdRatio = THREE.MathUtils.clamp((r.speed * 3.6 - 65) / 240, 0.15, 0.85);
+          if (!r.model.root.visible || r.speed < 15) continue;
+          if (r.pos.distanceToSquared(cameraPos) > 9025) continue; // > 95m skip
+          const spdRatio = THREE.MathUtils.clamp((r.speed * 3.6 - 55) / 230, 0.18, 0.92);
           tmpVel.set(0, 0, -r.speed).applyQuaternion(r.quat);
           const lS = new THREE.Vector3(-0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
           const rS = new THREE.Vector3(0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
-          this.emitSpray(lS, tmpVel, spdRatio * 0.85);
-          this.emitSpray(rS, tmpVel, spdRatio * 0.85);
+          this.emitSpray(lS, tmpVel, spdRatio * 0.88 * sprayOpBoost, sprayTint);
+          this.emitSpray(rS, tmpVel, spdRatio * 0.88 * sprayOpBoost, sprayTint);
         }
       }
     }

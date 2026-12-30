@@ -248,7 +248,8 @@ export class VehiclePhysics {
       const centrifugal = this.yawRate * this.forwardSpeed * (driftInitiation ? 0.44 : 0.22);
       this.lateralSpeed += centrifugal * clampedDt;
 
-      const lateralGrip = driftInitiation ? 3.1 : 7.8;
+      const gripMult = this.gripMultiplier || 1.0;
+      const lateralGrip = (driftInitiation ? 3.1 : 7.8) * gripMult;
       this.lateralSpeed *= Math.exp(-lateralGrip * clampedDt);
       this.lateralSpeed = THREE.MathUtils.clamp(this.lateralSpeed, -28, 28);
 
@@ -305,27 +306,30 @@ export class VehiclePhysics {
       if (this.cb.onWallScrape) this.cb.onWallScrape(this.scrapeSide, Math.abs(this.forwardSpeed) + 12);
     }
 
-    // Strict Continuous Guardrail Wall Collision & Bounce/Scrape (NEVER passes through rails/walls!)
+    // Strict Playable-Asphalt Guardrail Containment & Smooth Tangential Sliding
+    // Keeps car strictly inside inner edge of curbs/guardrails (halfWidth - 1.35m) -> NEVER climbs barrier or falls off edge!
     this.scrapingWall = false;
     this.scrapeSide = 0;
-    if (Math.abs(nextSample.lateral) > nextSample.maxLateral) {
+    const safeMaxLat = Math.max(4.0, this.track.halfWidth - 1.35);
+    if (Math.abs(nextSample.lateral) > safeMaxLat) {
       const side = Math.sign(nextSample.lateral);
-      const clampedLat = side * nextSample.maxLateral;
+      const clampedLat = side * safeMaxLat;
       const wallPos = nextSample.frame.pos.clone().addScaledVector(nextSample.frame.right, clampedLat);
       this.pos.x = wallPos.x;
       this.pos.z = wallPos.z;
 
-      // Compute impact angle against rail for realistic bounce & speed loss
+      // Align heading smoothly along the guardrail tangent so car stays stable and pointed forward
       const trackHeading = Math.atan2(-nextSample.frame.tangent.x, -nextSample.frame.tangent.z);
       let dH = trackHeading - this.heading;
       while (dH > Math.PI) dH -= Math.PI * 2;
       while (dH < -Math.PI) dH += Math.PI * 2;
 
       const impactFactor = Math.min(1, Math.abs(Math.sin(dH)));
-      // Smoothly deflect heading back along guardrail + bounce inward
-      this.heading += dH * Math.min(1, clampedDt * 11.0 + impactFactor * 0.35);
-      this.lateralSpeed = -side * Math.max(3.2, Math.abs(this.lateralSpeed) * 0.42 + impactFactor * 6.0);
-      this.forwardSpeed *= 1.0 - Math.min(0.28, clampedDt * 2.6 + impactFactor * 0.14);
+      this.heading += dH * Math.min(1, clampedDt * 16.0 + impactFactor * 0.55);
+      this.yawRate *= 0.25;
+      // Remove outward lateral velocity without harsh bouncing (smooth tangential slide!)
+      this.lateralSpeed = -side * Math.min(1.6, 0.45 + impactFactor * 1.1);
+      this.forwardSpeed *= 1.0 - Math.min(0.12, clampedDt * 1.2 + impactFactor * 0.06);
 
       nextSample = this.track.sampleAtPosition(this.pos, this.trackU);
       if (Math.abs(this.forwardSpeed) > 8) {
@@ -390,25 +394,25 @@ export class VehiclePhysics {
       }
     }
 
-    // Independent Suspension Spring-Damper + Weight Transfer (Pitch & Roll)
-    const springK = 52.0;
-    const damperC = 9.2;
-    const curbJitter = this.onCurb ? Math.sin(this.pos.x * 4.5 + this.pos.z * 4.5) * 0.042 : 0;
+    // Independent Suspension Spring-Damper + Gentle Realistic Weight Transfer (Clamped Pitch & Roll)
+    const springK = 56.0;
+    const damperC = 10.5;
+    const curbJitter = this.onCurb ? Math.sin(this.pos.x * 4.5 + this.pos.z * 4.5) * 0.024 : 0;
     const springAcc = -springK * (this.suspensionHeave - curbJitter) - damperC * this.suspensionVel;
     this.suspensionVel += springAcc * clampedDt;
     this.suspensionHeave += this.suspensionVel * clampedDt;
-    this.suspensionHeave = THREE.MathUtils.clamp(this.suspensionHeave, -0.16, 0.14);
+    this.suspensionHeave = THREE.MathUtils.clamp(this.suspensionHeave, -0.10, 0.09);
 
-    // Pitch: squat back on acceleration/Nitro, dive forward on braking
+    // Gentle realistic pitch (squat on accel, dive on brake, never flips!)
     const targetPitch = this.grounded
-      ? THREE.MathUtils.clamp(longAccel * 0.0022, -0.075, 0.07)
-      : THREE.MathUtils.clamp(this.vy * 0.020, -0.22, 0.26);
-    this.pitchAngle += (targetPitch - this.pitchAngle) * Math.min(1, clampedDt * 9.5);
+      ? THREE.MathUtils.clamp(longAccel * 0.0014, -0.042, 0.042)
+      : THREE.MathUtils.clamp(this.vy * 0.011, -0.11, 0.12);
+    this.pitchAngle += (targetPitch - this.pitchAngle) * Math.min(1, clampedDt * 10.0);
 
-    // Roll: lean outward on corners & drifts
-    const lateralG = this.yawRate * this.forwardSpeed * 0.0040;
-    const targetRoll = this.grounded ? THREE.MathUtils.clamp(-lateralG, -0.10, 0.10) : 0;
-    this.rollAngle += (targetRoll - this.rollAngle) * Math.min(1, clampedDt * 9.0);
+    // Gentle realistic roll (subtle corner lean, zero wild tilting!)
+    const lateralG = this.yawRate * this.forwardSpeed * 0.0024;
+    const targetRoll = this.grounded ? THREE.MathUtils.clamp(-lateralG, -0.048, 0.048) : 0;
+    this.rollAngle += (targetRoll - this.rollAngle) * Math.min(1, clampedDt * 10.0);
 
     // Speed, 7-Speed Sequential Gear & RPM telemetry
     this.speedKmh = Math.abs(this.forwardSpeed) * 3.6;
@@ -436,37 +440,31 @@ export class VehiclePhysics {
   _syncTransform(sample, snap = false) {
     let targetQuat;
 
+    const sinH = Math.sin(this.heading);
+    const cosH = Math.cos(this.heading);
+    const flatFwd = new THREE.Vector3(-sinH, 0, -cosH).normalize();
+
     if (this.grounded) {
-      // Exact 4-wheel plane orientation: front-rear slope pitch + left-right banking roll
-      this._sampleFourWheels(this.pos, this.heading, sample.u);
-      const frontMid = new THREE.Vector3().addVectors(this._wFL, this._wFR).multiplyScalar(0.5);
-      const rearMid = new THREE.Vector3().addVectors(this._wRL, this._wRR).multiplyScalar(0.5);
-      const leftMid = new THREE.Vector3().addVectors(this._wFL, this._wRL).multiplyScalar(0.5);
-      const rightMid = new THREE.Vector3().addVectors(this._wFR, this._wRR).multiplyScalar(0.5);
-
-      const forward = new THREE.Vector3().subVectors(frontMid, rearMid).normalize();
-      const rawRight = new THREE.Vector3().subVectors(rightMid, leftMid).normalize();
-      const trueUp = new THREE.Vector3().crossVectors(rawRight, forward).normalize();
-      // Ensure trueUp points upward (+Y)
-      if (trueUp.y < 0) trueUp.negate();
-      const right = new THREE.Vector3().crossVectors(forward, trueUp).normalize();
-
-      const rotMat = new THREE.Matrix4().makeBasis(right, trueUp, forward.clone().negate());
+      // Align car smoothly to the unified road surface normal (gentle slope pitch/bank, zero wild wheel-edge tilting!)
+      const roadUp = sample.frame.up.clone().normalize();
+      if (roadUp.y < 0.93) {
+        roadUp.lerp(new THREE.Vector3(0, 1, 0), 0.5).normalize();
+      }
+      const forward = flatFwd.clone().addScaledVector(roadUp, -flatFwd.dot(roadUp)).normalize();
+      const right = new THREE.Vector3().crossVectors(forward, roadUp).normalize();
+      const rotMat = new THREE.Matrix4().makeBasis(right, roadUp, forward.clone().negate());
       targetQuat = new THREE.Quaternion().setFromRotationMatrix(rotMat);
     } else {
-      const sinH = Math.sin(this.heading);
-      const cosH = Math.cos(this.heading);
-      const forward = new THREE.Vector3(-sinH, 0, -cosH).normalize();
       const up = new THREE.Vector3(0, 1, 0);
-      const right = new THREE.Vector3().crossVectors(forward, up).normalize();
-      const rotMat = new THREE.Matrix4().makeBasis(right, up, forward.clone().negate());
+      const right = new THREE.Vector3().crossVectors(flatFwd, up).normalize();
+      const rotMat = new THREE.Matrix4().makeBasis(right, up, flatFwd.clone().negate());
       targetQuat = new THREE.Quaternion().setFromRotationMatrix(rotMat);
     }
 
     if (snap) {
       this.worldQuat.copy(targetQuat);
     } else {
-      this.worldQuat.slerp(targetQuat, this.grounded ? 0.44 : 0.08);
+      this.worldQuat.slerp(targetQuat, this.grounded ? 0.36 : 0.08);
     }
     this.car.root.position.copy(this.pos);
     this.car.root.quaternion.copy(this.worldQuat);
@@ -1144,9 +1142,10 @@ export class RaceManager {
       }
     }
 
-    // Update all 5 Competitive AI Rivals
+    // Update all 5 Persistent, Clean-Racing AI Rivals (always visible, smart rubber-banding, never intentionally ram player)
     for (let i = 0; i < this.rivals.length; i++) {
       const r = this.rivals[i];
+      r.model.root.visible = true;
       const fNow = this.track.getFrameAtU(r.u);
       const fAhead = this.track.getFrameAtU((r.u + 0.022) % 1);
 
@@ -1157,13 +1156,13 @@ export class RaceManager {
       // Base racing speed (~255-335 km/h on straights, braking smoothly to ~205 km/h in sweepers)
       let targetSpeed = (94.0 - cornerFactor * 30.0) * r.skill;
 
-      // Gentle competitive pack rubber-banding so battles stay intense without feeling unfair
+      // Smart persistent pack rubber-banding so all 5 rivals stay active and competitive around the player
       const gapM = (playerProgress - r.progress) * totalLen;
       if (!this.finished) {
-        if (gapM > 55) {
-          targetSpeed = Math.min(108, targetSpeed + Math.min(18, (gapM - 55) * 0.14));
-        } else if (gapM < -95) {
-          targetSpeed = Math.max(54, targetSpeed - Math.min(14, (-gapM - 95) * 0.10));
+        if (gapM > 40) {
+          targetSpeed = Math.min(112, targetSpeed + Math.min(24, (gapM - 40) * 0.19));
+        } else if (gapM < -75) {
+          targetSpeed = Math.max(52, targetSpeed - Math.min(18, (-gapM - 75) * 0.13));
         }
       }
 
@@ -1174,7 +1173,7 @@ export class RaceManager {
       const accel = targetSpeed > r.speed ? 22.0 : 32.0;
       r.braking = targetSpeed < r.speed - 4.5;
       r.speed += Math.sign(targetSpeed - r.speed) * Math.min(Math.abs(targetSpeed - r.speed), accel * clampedDt);
-      r.speed = Math.max(12, Math.min(110, r.speed));
+      r.speed = Math.max(12, Math.min(112, r.speed));
 
       // Advance along unified spline & detect rival lap completion
       const prevU = r.u;
@@ -1187,10 +1186,10 @@ export class RaceManager {
       }
       r.progress = (r.lap - 1) + r.u;
 
-      // Dynamic racing line + smooth overtaking avoidance of player & other rivals
-      let desiredLat = r.baseLane + Math.sin(this.aiClock * 0.48 + r.phaseSeed) * 2.6;
+      // Smooth predictable racing line + proactive clean-racing clearance around player & other rivals
+      let desiredLat = r.baseLane + Math.sin(this.aiClock * 0.36 + r.phaseSeed) * 1.85;
 
-      // Avoid overlapping other AI rivals
+      // Keep clean lateral spacing from other AI rivals
       for (let j = 0; j < this.rivals.length; j++) {
         if (j === i) continue;
         const other = this.rivals[j];
@@ -1198,23 +1197,25 @@ export class RaceManager {
         if (duO > 0.5) duO -= 1;
         if (duO < -0.5) duO += 1;
         const dAlongO = duO * totalLen;
-        if (dAlongO > -6 && dAlongO < 22 && Math.abs(other.lateral - r.lateral) < 3.4) {
-          desiredLat += other.lateral >= r.lateral ? -3.2 : 3.2;
+        if (dAlongO > -8 && dAlongO < 22 && Math.abs(other.lateral - r.lateral) < 3.4) {
+          desiredLat += other.lateral >= r.lateral ? -3.4 : 3.4;
         }
       }
 
-      // Avoid rear-ending player when overtaking
+      // Clean Racing AI: proactively yield a wide lane whenever approaching, passing, or alongside the player
       let duP = player.trackU - r.u;
       if (duP > 0.5) duP -= 1;
       if (duP < -0.5) duP += 1;
       const distAlongP = duP * totalLen;
-      if (distAlongP > 0 && distAlongP < 20 && Math.abs(playerLat - r.lateral) < 3.0) {
-        desiredLat = playerLat >= 0 ? playerLat - 4.2 : playerLat + 4.2;
+      if (distAlongP > -14 && distAlongP < 28 && Math.abs(playerLat - r.lateral) < 3.6) {
+        const passSide = (r.lateral >= playerLat) ? 1 : -1;
+        const candidateLat = playerLat + passSide * 4.4;
+        desiredLat = Math.abs(candidateLat) <= 8.8 ? candidateLat : (playerLat - passSide * 4.4);
       }
 
       r.targetLateral = THREE.MathUtils.clamp(desiredLat, -8.8, 8.8);
       const latDelta = r.targetLateral - r.lateral;
-      const latStep = latDelta * Math.min(1, clampedDt * 2.8);
+      const latStep = latDelta * Math.min(1, clampedDt * 3.4);
       r.lateral = THREE.MathUtils.clamp(r.lateral + latStep, -9.4, 9.4);
       r.steerVisual = THREE.MathUtils.clamp(-latDelta * 0.08, -0.42, 0.42);
 
@@ -1227,6 +1228,7 @@ export class RaceManager {
         speedKmh: r.speed * 3.6,
         steerAngle: r.steerVisual,
         braking: r.braking,
+        driftSlip: 0,
         nitroActive: r.nitroActive,
         grounded: true,
         suspensionHeave: 0,
@@ -1236,30 +1238,30 @@ export class RaceManager {
         darkness,
       });
 
-      // Strict Oriented Track-Space Player <-> Rival Collision (zero car pass-through!)
+      // Clean Elastic Player <-> Rival Contact (only occurs when player steers/closes into rival; zero car pass-through!)
       const latDiff = playerLat - r.lateral;
       const absAlong = Math.abs(distAlongP);
       const absLat = Math.abs(latDiff);
-      const minAlong = 4.65;
-      const minLat = 2.15;
+      const minAlong = 4.55;
+      const minLat = 2.08;
 
       if (absAlong < minAlong && absLat < minLat) {
         const penAlong = minAlong - absAlong;
         const penLat = minLat - absLat;
         if (penLat <= penAlong) {
           const pushSign = latDiff >= 0 ? 1 : -1;
-          player.pos.addScaledVector(fNow.right, pushSign * penLat * 0.65);
-          r.lateral = THREE.MathUtils.clamp(r.lateral - pushSign * (penLat * 0.5 + 0.35), -9.4, 9.4);
-          player.lateralSpeed += pushSign * 4.5;
+          player.pos.addScaledVector(fNow.right, pushSign * (penLat * 0.65 + 0.08));
+          r.lateral = THREE.MathUtils.clamp(r.lateral - pushSign * (penLat * 0.6 + 0.45), -9.4, 9.4);
+          player.lateralSpeed += pushSign * 4.2;
         } else {
           const alongSign = distAlongP >= 0 ? 1 : -1;
-          player.pos.addScaledVector(fNow.tangent, alongSign * penAlong * 0.6);
-          r.u = (((r.u - (alongSign * penAlong * 0.45) / totalLen) % 1) + 1) % 1;
+          player.pos.addScaledVector(fNow.tangent, alongSign * (penAlong * 0.6 + 0.08));
+          r.u = (((r.u - (alongSign * penAlong * 0.5) / totalLen) % 1) + 1) % 1;
           if (alongSign < 0) {
-            player.forwardSpeed *= 0.85;
-            r.speed = Math.min(108, r.speed + 6);
+            player.forwardSpeed *= 0.88;
+            r.speed = Math.min(110, r.speed + 5);
           } else {
-            r.speed *= 0.86;
+            r.speed *= 0.88;
           }
         }
         if (this.cb.onRivalCollision) this.cb.onRivalCollision(r.pos);
@@ -1269,4 +1271,270 @@ export class RaceManager {
     this.buildStandings(player);
   }
 }
+
+// Coastal Supercar TAXI Mode Manager:
+// Green pickup ring + animated waving passenger -> golden drop-off ring at named landmarks
+// with floating 3D golden guidance arrow, distance in meters, 22s fare timer, cash + drift/jump bonus + combo streak!
+const TAXI_LANDMARKS = [
+  { name: 'DOWNTOWN PLAZA', u: 0.04, lat: -5.8 },
+  { name: 'BAY BRIDGE', u: 0.27, lat: 4.5 },
+  { name: 'PALM BEACH', u: 0.46, lat: 5.5 },
+  { name: 'HARBOR HOTEL', u: 0.61, lat: -5.2 },
+  { name: 'SKYLINE TUNNEL', u: 0.76, lat: 4.2 },
+  { name: 'MARINA PROMENADE', u: 0.91, lat: -5.4 },
+];
+
+export class TaxiModeManager {
+  constructor(scene, track, callbacks = {}) {
+    this.scene = scene;
+    this.track = track;
+    this.cb = callbacks;
+
+    this.active = false;
+    this.phase = 'pickup'; // 'pickup' | 'dropoff'
+    this.cash = 0;
+    this.combo = 1;
+    this.completedTrips = 0;
+    this.timer = 22.0;
+    this.distanceM = 0;
+    this.targetLandmark = TAXI_LANDMARKS[0];
+    this.targetPos = new THREE.Vector3();
+    this.targetU = 0.04;
+    this.targetLat = -5.8;
+    this.tripBonus = 0;
+    this.clock = 0;
+
+    this._buildVisuals();
+  }
+
+  _buildVisuals() {
+    this.group = new THREE.Group();
+    this.group.visible = false;
+    this.scene.add(this.group);
+
+    // 1. Glowing Ring Beacon (Green for Pickup / Gold for Drop-off)
+    this.ringGroup = new THREE.Group();
+    this.ringMat = new THREE.MeshBasicMaterial({
+      color: 0x22ff7a,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(3.3, 4.2, 32), this.ringMat);
+    outerRing.rotation.x = -Math.PI * 0.5;
+    outerRing.position.y = 0.12;
+    this.ringGroup.add(outerRing);
+
+    this.beamMat = new THREE.MeshBasicMaterial({
+      color: 0x22ff7a,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.8, 12.0, 24, 1, true), this.beamMat);
+    beam.position.y = 6.0;
+    this.ringGroup.add(beam);
+    this.group.add(this.ringGroup);
+
+    // 2. Stylized Animated Waving Passenger standing beside curb in pickup phase
+    this.passenger = new THREE.Group();
+    const coatMat = new THREE.MeshStandardMaterial({ color: 0xf4c430, roughness: 0.55 });
+    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1a2230, roughness: 0.8 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xf0c29c, roughness: 0.65 });
+
+    const legs = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.78, 0.26), pantsMat);
+    legs.position.y = 0.39;
+    this.passenger.add(legs);
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.62, 0.28), coatMat);
+    torso.position.y = 1.08;
+    this.passenger.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 10), skinMat);
+    head.position.y = 1.56;
+    this.passenger.add(head);
+
+    this.waveArm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.58, 0.14), coatMat);
+    this.waveArm.position.set(0.34, 1.48, 0);
+    this.passenger.add(this.waveArm);
+    this.group.add(this.passenger);
+
+    // 3. Sleek Floating 3D Golden Guidance Arrow hovering high above car roof pointing cleanly to target!
+    this.arrowGroup = new THREE.Group();
+    const arrowMat = new THREE.MeshStandardMaterial({
+      color: 0xffd24d,
+      emissive: 0xffa812,
+      emissiveIntensity: 1.85,
+      roughness: 0.2,
+      metalness: 0.75,
+    });
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.62), arrowMat);
+    shaft.position.z = 0.22;
+    this.arrowGroup.add(shaft);
+
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.56, 3), arrowMat);
+    tip.rotation.x = -Math.PI * 0.5;
+    tip.scale.set(1.15, 1.0, 0.48);
+    tip.position.z = -0.34;
+    this.arrowGroup.add(tip);
+    this.group.add(this.arrowGroup);
+  }
+
+  setModeActive(isTaxi, playerU = 0.004) {
+    this.active = isTaxi;
+    this.group.visible = isTaxi;
+    if (isTaxi) {
+      this.reset(playerU);
+    }
+  }
+
+  reset(playerU = 0.004) {
+    this.cash = 0;
+    this.combo = 1;
+    this.completedTrips = 0;
+    this.tripBonus = 0;
+    this._spawnPickup(playerU);
+  }
+
+  _spawnPickup(playerU) {
+    this.phase = 'pickup';
+    this.timer = 22.0;
+    this.tripBonus = 0;
+    // Place pickup ~140-190m ahead of player along the circuit
+    const aheadU = (playerU + 0.062) % 1;
+    this.targetU = aheadU;
+    this.targetLat = (Math.floor(aheadU * 10) % 2 === 0) ? -5.8 : 5.8;
+    this.targetLandmark = this._nearestLandmark(aheadU);
+
+    const s = this.targetU * this.track.totalLength;
+    const f = this.track.getFrameAtU(this.targetU);
+    this.targetPos.copy(this.track.getTrackPoint(s, this.targetLat));
+
+    this.ringMat.color.setHex(0x22ff7a);
+    this.beamMat.color.setHex(0x22ff7a);
+    this.ringGroup.position.copy(this.targetPos);
+
+    // Place waving passenger right beside the curb next to pickup ring
+    const sideSign = this.targetLat >= 0 ? 1 : -1;
+    const paxPos = this.track.getTrackPoint(s, sideSign * (this.track.halfWidth - 0.5));
+    this.passenger.position.copy(paxPos);
+    this.passenger.lookAt(this.targetPos.x, paxPos.y, this.targetPos.z);
+    this.passenger.visible = true;
+  }
+
+  _spawnDropoff(playerU) {
+    this.phase = 'dropoff';
+    this.timer = 22.0;
+    this.tripBonus = 0;
+
+    // Pick the next landmark 0.16..0.38 ahead along the loop so 22s is exciting & fair
+    let chosen = TAXI_LANDMARKS[0];
+    let bestDu = 99;
+    for (const lm of TAXI_LANDMARKS) {
+      const du = ((lm.u - playerU) % 1 + 1) % 1;
+      if (du >= 0.14 && du < bestDu) {
+        bestDu = du;
+        chosen = lm;
+      }
+    }
+    this.targetLandmark = chosen;
+    this.targetU = chosen.u;
+    this.targetLat = chosen.lat;
+
+    const s = this.targetU * this.track.totalLength;
+    this.targetPos.copy(this.track.getTrackPoint(s, this.targetLat));
+
+    this.ringMat.color.setHex(0xffc938);
+    this.beamMat.color.setHex(0xffc938);
+    this.ringGroup.position.copy(this.targetPos);
+    this.passenger.visible = false;
+  }
+
+  _nearestLandmark(u) {
+    let best = TAXI_LANDMARKS[0];
+    let minD = 99;
+    for (const lm of TAXI_LANDMARKS) {
+      let d = Math.abs(lm.u - u);
+      if (d > 0.5) d = 1 - d;
+      if (d < minD) {
+        minD = d;
+        best = lm;
+      }
+    }
+    return best;
+  }
+
+  update(dt, player) {
+    if (!this.active) return;
+    const clampedDt = Math.min(dt, 0.05);
+    this.clock += clampedDt;
+
+    // Animate glowing ring pulse & waving passenger
+    const pulse = 1.0 + Math.sin(this.clock * 4.5) * 0.08;
+    this.ringGroup.scale.set(pulse, 1.0, pulse);
+    if (this.passenger.visible) {
+      this.waveArm.rotation.z = -0.35 + Math.sin(this.clock * 9.5) * 0.65;
+    }
+
+    // Floating 3D golden guidance arrow hovering cleanly above player car roof pointing to pickup/drop-off
+    this.arrowGroup.position.set(
+      player.pos.x,
+      player.pos.y + 2.85 + Math.sin(this.clock * 5.0) * 0.10,
+      player.pos.z
+    );
+    const dx = this.targetPos.x - player.pos.x;
+    const dz = this.targetPos.z - player.pos.z;
+    this.arrowGroup.rotation.y = Math.atan2(-dx, -dz);
+
+    // Distance along track or direct
+    const directDist = Math.hypot(dx, dz);
+    let du = ((this.targetU - player.trackU) % 1 + 1) % 1;
+    if (du > 0.85) du = 0;
+    this.distanceM = Math.round(Math.min(directDist, du * this.track.totalLength + 25));
+
+    // Accumulate drift & jump bonus while carrying a passenger
+    if (this.phase === 'dropoff') {
+      if (player.isDrifting) {
+        this.tripBonus += clampedDt * 85 * player.driftSlip;
+      }
+      if (!player.grounded) {
+        this.tripBonus += clampedDt * 180;
+      }
+
+      this.timer = Math.max(0, this.timer - clampedDt);
+      if (this.timer <= 0) {
+        this.combo = 1;
+        if (this.cb.onFareExpired) this.cb.onFareExpired();
+        this._spawnPickup(player.trackU);
+        return;
+      }
+    }
+
+    // Check arrival inside green pickup or golden drop-off ring
+    if (directDist < 10.5) {
+      if (this.phase === 'pickup') {
+        this._spawnDropoff(player.trackU);
+        if (this.cb.onPickup) {
+          this.cb.onPickup(this.targetLandmark.name, this.timer);
+        }
+      } else {
+        const baseFare = 350;
+        const speedBonus = Math.round(this.timer * 24);
+        const stuntBonus = Math.round(this.tripBonus);
+        const earned = (baseFare + speedBonus + stuntBonus) * this.combo;
+        this.cash += earned;
+        this.completedTrips += 1;
+        const usedCombo = this.combo;
+        this.combo = Math.min(5, this.combo + 1);
+        if (this.cb.onDropoff) {
+          this.cb.onDropoff(this.targetLandmark.name, earned, stuntBonus, usedCombo, this.cash);
+        }
+        this._spawnPickup(player.trackU);
+      }
+    }
+  }
+}
+
 

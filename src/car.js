@@ -854,13 +854,14 @@ export class HyperSupercar {
     this.spoilerGroup.position.y = this.spoilerBaseY + this.spoilerLift;
     this.spoilerGroup.rotation.x = this.spoilerPitch;
 
-    // 4. Glowing Brake Discs & Intense Brake Taillights
-    if (state.braking && state.speedKmh > 35) {
-      this.brakeGlowHeat = Math.min(1, this.brakeGlowHeat + dt * 2.2);
+    // 4. Glowing Red-Hot Brake Discs (Braking & Drifting) + Intense Brake Taillights
+    const driftHeat = (state.driftSlip || 0) > 0.22 && state.speedKmh > 60;
+    if ((state.braking && state.speedKmh > 35) || driftHeat) {
+      this.brakeGlowHeat = Math.min(1, this.brakeGlowHeat + dt * (state.braking ? 2.6 : 1.7));
     } else {
       this.brakeGlowHeat = Math.max(0, this.brakeGlowHeat - dt * 0.65);
     }
-    this.brakeDiscMaterial.emissiveIntensity = this.brakeGlowHeat * 3.2;
+    this.brakeDiscMaterial.emissiveIntensity = this.brakeGlowHeat * 4.2;
 
     const brakeIntensity = state.braking ? 6.8 : 2.6;
     this.taillightMat.emissiveIntensity = brakeIntensity;

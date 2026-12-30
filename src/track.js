@@ -723,21 +723,26 @@ export class CoastalTrack {
 
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMaterial);
     roadMesh.receiveShadow = true;
+    roadMesh.frustumCulled = false;
     this.group.add(roadMesh);
 
-    // 2. Red-and-White Racing Curbs (both sides) + Roadbed concrete apron/skirt underneath
+    // 2. Beveled 3D Red-and-White Racing Curbs (both sides) + Roadbed concrete apron/skirt underneath
     const curbTex = createCurbTexture();
-    const curbMat = new THREE.MeshStandardMaterial({
+    this.curbMaterial = new THREE.MeshStandardMaterial({
       map: curbTex,
-      roughness: 0.55,
+      roughness: 0.52,
       metalness: 0.08,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 0.0,
     });
+    const curbMat = this.curbMaterial;
 
-    const apronMat = new THREE.MeshStandardMaterial({
+    this.apronMaterial = new THREE.MeshStandardMaterial({
       color: 0x262b33,
       roughness: 0.88,
       metalness: 0.1,
     });
+    const apronMat = this.apronMaterial;
 
     for (const side of [-1, 1]) {
       const cPos = [];
@@ -792,6 +797,7 @@ export class CoastalTrack {
       cGeo.setIndex(cIdx);
       const curbMesh = new THREE.Mesh(cGeo, curbMat);
       curbMesh.receiveShadow = true;
+      curbMesh.frustumCulled = false;
       this.group.add(curbMesh);
 
       const aGeo = new THREE.BufferGeometry();
@@ -799,6 +805,7 @@ export class CoastalTrack {
       aGeo.setAttribute('normal', new THREE.Float32BufferAttribute(aNorm, 3));
       aGeo.setIndex(aIdx);
       const apronMesh = new THREE.Mesh(aGeo, apronMat);
+      apronMesh.frustumCulled = false;
       this.group.add(apronMesh);
     }
   }
@@ -884,6 +891,7 @@ export class CoastalTrack {
       geo.setIndex(idx);
       const railMesh = new THREE.Mesh(geo, railMat);
       railMesh.material.side = THREE.DoubleSide;
+      railMesh.frustumCulled = false;
       this.group.add(railMesh);
     }
 
@@ -917,11 +925,12 @@ export class CoastalTrack {
       roughness: 0.72,
       metalness: 0.22,
     });
-    const cableMat = new THREE.MeshStandardMaterial({
+    this.bridgeCableMaterial = new THREE.MeshStandardMaterial({
       color: 0xbac4d4,
       roughness: 0.3,
       metalness: 0.85,
     });
+    const cableMat = this.bridgeCableMaterial;
     const beaconMat = new THREE.MeshStandardMaterial({
       color: 0xff2a2a,
       emissive: 0xff1e1e,
@@ -978,6 +987,7 @@ export class CoastalTrack {
       deckGeo.computeVertexNormals();
       const deckMesh = new THREE.Mesh(deckGeo, deckMat);
       deckMesh.material.side = THREE.DoubleSide;
+      deckMesh.frustumCulled = false;
       this.group.add(deckMesh);
 
       // Left & right top concrete walkway edge strips (lateral 12.65 -> 14.65)
@@ -1001,7 +1011,9 @@ export class CoastalTrack {
         wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
         wGeo.setAttribute('normal', new THREE.Float32BufferAttribute(wNorm, 3));
         wGeo.setIndex(wIdx);
-        this.group.add(new THREE.Mesh(wGeo, deckMat));
+        const walkMesh = new THREE.Mesh(wGeo, deckMat);
+        walkMesh.frustumCulled = false;
+        this.group.add(walkMesh);
       }
     }
 
@@ -1585,15 +1597,64 @@ export class CoastalTrack {
     this.group.add(archGrp);
   }
 
-  // Dynamically modulates streetlamps & wet asphalt reflection intensity across Day -> Sunset -> Night
-  updateTimeOfDay(nightFactor, sunsetFactor) {
-    const lampGlow = 0.25 + nightFactor * 3.1 + sunsetFactor * 1.4;
+  // Dynamically modulates streetlamps, wet asphalt, snow dusting, and volcano magma curb veins
+  updateTimeOfDay(nightFactor, sunsetFactor, weatherMode = 'night', elapsed = 0) {
+    const isVolcano = weatherMode === 'volcano';
+    const isSnow = weatherMode === 'snow';
+    const isRain = weatherMode === 'rain';
+
+    const lampGlow = 0.25 + nightFactor * 3.1 + sunsetFactor * 1.4 + (isRain ? 0.55 : 0);
     for (const mat of this.emissiveFixtures) {
       mat.emissiveIntensity = lampGlow;
     }
+
     if (this.roadMaterial) {
-      // Keep dark charcoal tarmac realistic in daytime while enhancing lush reflections at sunset & night
-      this.roadMaterial.envMapIntensity = 0.58 + nightFactor * 0.95 + sunsetFactor * 0.48;
+      if (isRain) {
+        this.roadMaterial.roughness = 0.44;
+        this.roadMaterial.envMapIntensity = 1.65;
+      } else if (isSnow) {
+        this.roadMaterial.roughness = 0.78;
+        this.roadMaterial.envMapIntensity = 0.95;
+      } else if (isVolcano) {
+        this.roadMaterial.roughness = 0.58;
+        this.roadMaterial.envMapIntensity = 1.55;
+      } else {
+        this.roadMaterial.roughness = 0.72;
+        this.roadMaterial.envMapIntensity = 0.58 + nightFactor * 0.95 + sunsetFactor * 0.48;
+      }
+    }
+
+    if (this.curbMaterial) {
+      if (isVolcano) {
+        this.curbMaterial.color.setHex(0x3a2018);
+        this.curbMaterial.emissive.setHex(0xff3c0a);
+        this.curbMaterial.emissiveIntensity = 1.35 + 0.45 * Math.sin(elapsed * 3.4);
+      } else if (isSnow) {
+        this.curbMaterial.color.setHex(0xe8f3ff);
+        this.curbMaterial.emissive.setHex(0x385878);
+        this.curbMaterial.emissiveIntensity = 0.22;
+      } else {
+        this.curbMaterial.color.setHex(0xffffff);
+        this.curbMaterial.emissive.setHex(0x000000);
+        this.curbMaterial.emissiveIntensity = 0.0;
+      }
+    }
+
+    if (this.bridgeCableMaterial) {
+      if (isSnow) {
+        this.bridgeCableMaterial.color.setHex(0xeef6ff);
+        this.bridgeCableMaterial.roughness = 0.55;
+      } else if (isVolcano) {
+        this.bridgeCableMaterial.color.setHex(0x6e4a40);
+        this.bridgeCableMaterial.roughness = 0.42;
+      } else {
+        this.bridgeCableMaterial.color.setHex(0xbac4d4);
+        this.bridgeCableMaterial.roughness = 0.30;
+      }
+    }
+
+    if (this.apronMaterial) {
+      this.apronMaterial.color.setHex(isSnow ? 0x9cb0c4 : (isVolcano ? 0x261714 : 0x262b33));
     }
   }
 }
