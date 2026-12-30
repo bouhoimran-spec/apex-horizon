@@ -203,7 +203,7 @@ export class CinematicPostPipeline {
   constructor(renderer, width, height) {
     this.renderer = renderer;
     this.enabled = true;
-    this.bloomScale = 0.5;
+    this.bloomScale = 0.25;
 
     const rtType = THREE.HalfFloatType;
     const rtOpts = {
@@ -212,14 +212,15 @@ export class CinematicPostPipeline {
       magFilter: THREE.LinearFilter,
       depthBuffer: true,
       stencilBuffer: false,
+      samples: 0,
     };
 
     this.sceneRT = new THREE.WebGLRenderTarget(width, height, rtOpts);
-    this.bloomRT1 = new THREE.WebGLRenderTarget(Math.max(2, Math.floor(width * 0.5)), Math.max(2, Math.floor(height * 0.5)), {
+    this.bloomRT1 = new THREE.WebGLRenderTarget(Math.max(2, Math.floor(width * 0.25)), Math.max(2, Math.floor(height * 0.25)), {
       ...rtOpts,
       depthBuffer: false,
     });
-    this.bloomRT2 = new THREE.WebGLRenderTarget(Math.max(2, Math.floor(width * 0.5)), Math.max(2, Math.floor(height * 0.5)), {
+    this.bloomRT2 = new THREE.WebGLRenderTarget(Math.max(2, Math.floor(width * 0.25)), Math.max(2, Math.floor(height * 0.25)), {
       ...rtOpts,
       depthBuffer: false,
     });
@@ -247,7 +248,7 @@ export class CinematicPostPipeline {
       fragmentShader: BLUR_FRAG,
       uniforms: {
         tDiffuse: { value: null },
-        uTexelSize: { value: new THREE.Vector2(1 / (width * 0.5), 1 / (height * 0.5)) },
+        uTexelSize: { value: new THREE.Vector2(1 / Math.max(2, width * 0.25), 1 / Math.max(2, height * 0.25)) },
         uDirection: { value: new THREE.Vector2(1, 0) },
       },
       depthTest: false,
@@ -301,19 +302,11 @@ export class CinematicPostPipeline {
   setQuality(preset, width, height) {
     if (preset === 'lite') {
       this.enabled = false;
-      this.bloomScale = 0.25;
-    } else if (preset === 'high') {
-      this.enabled = true;
-      this.bloomScale = 0.38;
-      this.blurPasses = 1;
-    } else if (preset === 'ultra') {
-      this.enabled = true;
-      this.bloomScale = 0.45;
-      this.blurPasses = 1;
+      this.bloomScale = 0.20;
     } else {
-      // ultra_max: crisp half-resolution selective bloom (1 separable pass -> buttery 60 FPS mobile!)
+      // Quarter-resolution (0.25x) selective bloom + 1 separable blur pass -> 4x lower mobile fill-rate, silky glow!
       this.enabled = true;
-      this.bloomScale = 0.50;
+      this.bloomScale = 0.25;
       this.blurPasses = 1;
     }
     this.resize(width, height);

@@ -106,13 +106,13 @@ class ApexHorizonGame {
       }
     } catch {}
     this.needsPausedRender = true;
-    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 4);
 
     this.scene = new THREE.Scene();
@@ -274,7 +274,7 @@ class ApexHorizonGame {
     this.track = new CoastalTrack(this.scene, this.maxAniso);
     this.puddles = new MirrorPuddleSystem(this.scene, this.track);
     this.env = new CoastalEnvironment(this.scene, this.track, this.maxAniso);
-    this.supercar = new HyperSupercar('gold');
+    this.supercar = new HyperSupercar('obsidian');
     this.scene.add(this.supercar.root);
 
     this.vfx = new RacingVFXSystem(this.scene);
@@ -633,27 +633,27 @@ class ApexHorizonGame {
   setGraphicsPreset(preset) {
     this.graphicsPreset = preset;
     const dpr = window.devicePixelRatio || 1;
-    const cap = this.isSoftwareRenderer ? 0.85 : 1.75;
+    const cap = this.isSoftwareRenderer ? 0.85 : 1.5;
     if (preset === 'lite') {
       this.renderer.setPixelRatio(Math.min(dpr, 0.95, cap));
       this.renderer.shadowMap.enabled = false;
       this.envUpdateInterval = 6.0;
     } else if (preset === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.20, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.15, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
       this.envUpdateInterval = 2.8;
     } else if (preset === 'ultra') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.45, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
       this.envUpdateInterval = 1.5;
     } else {
-      // ULTRA MAX (default): crisp sweet-spot (dpr <= 1.75, 2048 PCFSoftShadowMap, half-res bloom, vivid PMREM reflections)
-      this.renderer.setPixelRatio(Math.min(dpr, 1.75, cap));
+      // ULTRA MAX (default): sharp 1.5 DPR, 1024 PCFShadowMap, 0.25x bloom, sleek glossy reflections -> buttery 60 FPS!
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
       this.envUpdateInterval = 1.1;
     }
     if (this.supercar && this.supercar.paintMaterial) {
-      this.supercar.paintMaterial.envMapIntensity = preset === 'ultra_max' ? 2.35 : (preset === 'ultra' ? 1.85 : 1.45);
+      this.supercar.paintMaterial.envMapIntensity = preset === 'ultra_max' ? 1.78 : (preset === 'ultra' ? 1.62 : 1.40);
     }
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
@@ -1281,14 +1281,21 @@ class ApexHorizonGame {
     );
   }
 
-  _getCameraMinRoadY(backDist, latOffset = 0) {
+  _getCameraMinRoadY(backDist, latOffset = 0, camVec = null) {
     const p = this.physics;
     const carGroundY = p.lastTrackSample ? p.lastTrackSample.groundY : p.pos.y;
     const totalLen = this.track.totalLength;
     const camS = (((p.trackU * totalLen - backDist) % totalLen) + totalLen) % totalLen;
     const camLat = (p.lastTrackSample ? p.lastTrackSample.lateral : 0) + latOffset;
     const camGroundY = this.track.getTrackHeight(camS, THREE.MathUtils.clamp(camLat, -this.track.halfWidth, this.track.halfWidth));
-    return Math.max(camGroundY + 1.55, carGroundY + 1.25);
+    let minY = Math.max(camGroundY + 1.85, carGroundY + 1.55);
+    if (camVec) {
+      const actualSamp = this.track.sampleAtPosition(camVec, p.trackU);
+      if (actualSamp && Number.isFinite(actualSamp.groundY)) {
+        minY = Math.max(minY, actualSamp.groundY + 1.85);
+      }
+    }
+    return minY;
   }
 
   _clampCameraInsideGuardrails(posVec) {
@@ -1308,15 +1315,16 @@ class ApexHorizonGame {
     const p = this.physics;
     const isPortrait = this.camera.aspect < 1.0;
     const speedRatio = Math.min(1, p.speedKmh / 360);
-    const backDist = 5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0);
+    const backDist = 5.9 + (isPortrait ? 1.25 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0);
     const trackTan = this.track.curve.getTangentAt(p.trackU, this._camV3).normalize();
-    const slopePitchLift = Math.max(0, -trackTan.y * 2.4);
-    const height = 2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2 + slopePitchLift;
-    const lookY = (isPortrait ? 0.72 : 1.05) + trackTan.y * 3.8;
+    const slopePitchLift = Math.max(0, -trackTan.y * 2.6);
+    const gridLift = p.speedKmh < 5 ? 0.22 : 0;
+    const height = 2.15 + gridLift + (isPortrait ? 0.42 : 0) + speedRatio * 0.2 + slopePitchLift;
+    const lookY = (isPortrait ? 0.88 : 1.05) + trackTan.y * 3.8;
     this._camV1.set(0, height, backDist).applyQuaternion(p.worldQuat);
     this.camPos.copy(p.pos).add(this._camV1);
     this._clampCameraInsideGuardrails(this.camPos);
-    this.camPos.y = Math.max(this.camPos.y, this._getCameraMinRoadY(backDist, 0));
+    this.camPos.y = Math.max(this.camPos.y, this._getCameraMinRoadY(backDist, 0, this.camPos));
     this._camV2.set(0, lookY, -7.5).applyQuaternion(p.worldQuat);
     this.camLookAt.copy(p.pos).add(this._camV2);
     if (this.started) {
@@ -1429,39 +1437,42 @@ class ApexHorizonGame {
       const backDist = 5.4 + (isPortrait ? 1.2 : 0) + speedRatio * 1.35;
       this._camV1.set(
         sway,
-        1.75 + (isPortrait ? 0.35 : 0) + Math.max(0, -trackTan.y * 2.4) + Math.cos(this.elapsed * 0.4) * 0.45,
+        1.85 + (isPortrait ? 0.40 : 0) + Math.max(0, -trackTan.y * 2.6) + Math.cos(this.elapsed * 0.4) * 0.45,
         backDist
       ).applyQuaternion(p.worldQuat).add(p.pos);
       this._clampCameraInsideGuardrails(this._camV1);
-      minRoadY = this._getCameraMinRoadY(backDist, sway);
+      minRoadY = this._getCameraMinRoadY(backDist, sway, this._camV1);
       this._camV1.y = Math.max(this._camV1.y, minRoadY);
       this.camPos.lerp(this._camV1, Math.min(1, dt * 5.2));
       this._clampCameraInsideGuardrails(this.camPos);
+      minRoadY = Math.max(minRoadY, this._getCameraMinRoadY(backDist, sway, this.camPos));
       this.camPos.y = Math.max(this.camPos.y, minRoadY);
-      this._camV2.set(0, (isPortrait ? 0.72 : 0.9) + trackTan.y * 3.5, -4.5).applyQuaternion(p.worldQuat).add(p.pos);
+      this._camV2.set(0, (isPortrait ? 0.85 : 0.95) + trackTan.y * 3.5, -4.5).applyQuaternion(p.worldQuat).add(p.pos);
       this.camLookAt.lerp(this._camV2, Math.min(1, dt * 9.0));
     } else {
-      // Dynamic Chase Camera aligned smoothly to track vertical spline tangent + strictly clear of guardrails!
+      // Dynamic Chase Camera aligned smoothly to track vertical spline tangent + strictly clear of guardrails & road!
       const isDoorSeq = this.taxi && this.taxi.isDoorSequenceActive();
       const driftSwing = isDoorSeq ? 1.85 : THREE.MathUtils.clamp(-p.lateralSpeed * 0.08, -1.4, 1.4);
       const backDist = isDoorSeq
         ? 4.65
-        : (5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (boostActive ? 0.55 : 0));
-      const slopePitchLift = Math.max(0, -trackTan.y * 2.4);
-      const height = (isDoorSeq ? 1.75 : (2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2)) + slopePitchLift;
+        : (5.9 + (isPortrait ? 1.25 : 0) + speedRatio * 1.15 + (boostActive ? 0.55 : 0));
+      const slopePitchLift = Math.max(0, -trackTan.y * 2.6);
+      const gridLift = p.speedKmh < 5 ? 0.22 : 0;
+      const height = (isDoorSeq ? 1.85 : (2.15 + gridLift + (isPortrait ? 0.42 : 0) + speedRatio * 0.2)) + slopePitchLift;
       this._camV1.set(driftSwing, height, backDist).applyQuaternion(p.worldQuat).add(p.pos);
       this._clampCameraInsideGuardrails(this._camV1);
 
-      // Strict minimum clearance clamp above BOTH car road height and camera-position road height!
-      minRoadY = this._getCameraMinRoadY(backDist, driftSwing);
+      // Strict minimum clearance clamp above BOTH car road height and exact camera-position road height!
+      minRoadY = this._getCameraMinRoadY(backDist, driftSwing, this._camV1);
       this._camV1.y = Math.max(this._camV1.y, minRoadY);
 
       const posStiff = Math.min(1, dt * (isDoorSeq ? 6.0 : (7.5 + speedRatio * 3.5)));
       this.camPos.lerp(this._camV1, posStiff);
       this._clampCameraInsideGuardrails(this.camPos);
+      minRoadY = Math.max(minRoadY, this._getCameraMinRoadY(backDist, driftSwing, this.camPos));
       this.camPos.y = Math.max(this.camPos.y, minRoadY);
 
-      const lookY = (isPortrait ? 0.72 : 1.05) + trackTan.y * 3.8;
+      const lookY = (isPortrait ? 0.88 : 1.05) + trackTan.y * 3.8;
       this._camV2.set(isDoorSeq ? 0.75 : driftSwing * 0.25, isDoorSeq ? 0.85 : lookY, isDoorSeq ? -0.4 : -7.5)
         .applyQuaternion(p.worldQuat).add(p.pos);
       this.camLookAt.lerp(this._camV2, Math.min(1, dt * 13.0));
@@ -1734,9 +1745,18 @@ class ApexHorizonGame {
       this._updateCamera(dt);
       this.env.update(dt, this.elapsed, this.camera.position, this.physics.pos);
 
-      // Update Reflector planar mirror road puddles to match current road plane & weather mode
+      // Update zero-extra-pass wet-tarmac puddle reflections & projected taillight/headlight streaks
       if (this.puddles) {
-        this.puddles.update(this.elapsed, this.physics.lastTrackSample, this.env.nightFactor, this.env.sunsetFactor, this.env.weatherMode);
+        this.puddles.update(
+          this.elapsed,
+          this.physics.lastTrackSample,
+          this.env.nightFactor,
+          this.env.sunsetFactor,
+          this.env.weatherMode,
+          this.physics.pos,
+          this.physics.worldQuat,
+          input.brake
+        );
       }
 
       // Baked PMREM already swaps once per weather switch; only poll during continuous 24h auto/clock cycles

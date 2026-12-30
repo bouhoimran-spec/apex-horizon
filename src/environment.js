@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MILKY_WAY_DATA_URI } from './milkyway.js';
 
 // 1. High-Res 1024x1024 Interior-Mapped Glass Curtain-Wall Skyscraper Atlas
 // Returns { dayTex, nightTex, roughTex, metalTex, cols, rows } with structural mullions, recessed reflective glass
@@ -608,6 +609,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uSnowFactor;
   uniform float uVolcanoFactor;
   uniform float uLightning;
+  uniform sampler2D tMilkyWay;
+  uniform float uHasMilkyWay;
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -755,60 +758,38 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // Crystal-Clear Zero-Light-Pollution Milky Way + Multi-Magnitude Stars + Cratered Moon (NIGHT & SNOW)
+    // Crystal-Clear Zero-Light-Pollution Milky Way Photograph + Crisp Stars + Cratered Moon (NIGHT & SNOW)
     float starVis = uNightFactor * (1.0 - uVolcanoFactor) * (1.0 - uRainFactor * 0.84);
     if (starVis > 0.02 && elev > -0.02) {
-      float horizonFade = smoothstep(-0.01, 0.09, elev);
+      float horizonFade = smoothstep(-0.005, 0.11, elev);
 
-      // 1. Realistic Arching Milky Way Galaxy Band sweeping across ocean & skyline (crisp core + cosmic clouds + Great Rift)
-      vec3 mwNormal = normalize(vec3(0.49, 0.76, 0.43));
-      vec3 mwU = normalize(cross(vec3(0.0, 1.0, 0.0), mwNormal));
-      vec3 mwV = cross(mwNormal, mwU);
-      float bandCoord = dot(dir, mwNormal);
-      float bandWide = exp(-bandCoord * bandCoord * 30.0);
-      float bandCore = exp(-bandCoord * bandCoord * 105.0);
-      vec2 mwPlane = vec2(dot(dir, mwU), dot(dir, mwV));
-      float mwAngle = atan(mwPlane.y, mwPlane.x);
+      // 1. Embedded High-Res Milky Way Arch Photograph (1:1 circular stars, zero stretching, zero polygonal ribbons!)
+      if (uHasMilkyWay > 0.5) {
+        float az = atan(dir.x, -dir.z);
+        // Natural wide-angle 180-deg seamless wrap so every star stays circular & Milky Way arches cleanly over bay & skyline
+        float mwU = fract(az / 3.14159265 + 0.54);
+        float mwV = clamp(elev * 1.18, 0.0, 1.0);
+        vec3 mwSrgb = texture2D(tMilkyWay, vec2(mwU, mwV)).rgb;
+        vec3 mwLin = pow(max(mwSrgb, vec3(0.0)), vec3(2.2));
+        float photoVis = starVis * horizonFade * (1.0 - uSnowFactor * 0.35);
+        sky = mix(sky, max(sky, mwLin * 1.45), photoVis);
+      } else {
+        // Fallback crisp starfield while data URI decodes (~1ms)
+        vec3 fallbackStars = starLayer(dir, 140.0, 0.948, 1.25, uTime) * 2.0 + starLayer(dir, 290.0, 0.938, 1.0, uTime) * 1.25;
+        sky += fallbackStars * starVis * horizonFade;
+      }
 
-      // Luminous Galactic Core positioned gracefully over the coastal ocean/bridge arch
-      vec3 coreDir = normalize(vec3(0.20, 0.25, -0.94));
-      float coreBulge = pow(max(dot(dir, coreDir), 0.0), 7.5);
+      // 2. Subtle Twinkling Pinpoint Accent Stars over the sky vault
+      vec3 twinkleStars = starLayer(dir, 175.0, 0.966, 1.12, uTime) * 1.35;
+      sky += twinkleStars * starVis * horizonFade * (1.0 - uSnowFactor * 0.25);
 
-      float mwCloud1 = fbm(vec2(mwAngle * 3.8, bandCoord * 11.5));
-      float mwCloud2 = fbm(vec2(mwAngle * 9.2 + 1.9, bandCoord * 22.0 - mwCloud1 * 1.1));
-      float fineDust = fbm(vec2(mwAngle * 18.0 - 2.3, bandCoord * 34.0));
-      // Branching dark Great Rift dust lane bisecting the luminous galactic band
-      float riftWave = sin(mwAngle * 4.5 + mwCloud1 * 3.0) * 0.024;
-      float riftLine = exp(-pow((bandCoord - riftWave) * 26.0, 2.0));
-      float dustRift = smoothstep(0.28, 0.68, fbm(vec2(mwAngle * 6.0 + 3.1, bandCoord * 19.0))) * (0.45 + 0.55 * riftLine);
-
-      float cosmicDensity = (bandWide * smoothstep(0.26, 0.86, mwCloud1) * 0.65 + bandCore * smoothstep(0.22, 0.88, mwCloud2) * 0.85) * (1.0 + coreBulge * 1.15);
-      float mwAlpha = cosmicDensity * (1.0 - dustRift * 0.86) * (0.65 + 0.35 * fineDust);
-
-      vec3 outerArmCol = vec3(0.032, 0.058, 0.135);
-      vec3 starCloudCol = vec3(0.110, 0.138, 0.215);
-      vec3 galacticCoreCol = vec3(0.280, 0.225, 0.155);
-      vec3 mwCol = mix(outerArmCol, starCloudCol, smoothstep(0.28, 0.78, mwCloud2));
-      mwCol = mix(mwCol, galacticCoreCol, clamp(coreBulge * 0.90 + bandCore * 0.28, 0.0, 1.0));
-      sky += mwCol * mwAlpha * 0.78 * starVis * horizonFade * (1.0 - uSnowFactor * 0.42);
-
-      // 2. Thousands of Ultra-Sharp Pinpoint Multi-Magnitude Stars (blue-white, white, warm gold)
-      float mwStarBoost = (bandWide * 0.030 + bandCore * 0.038) * (1.0 - dustRift * 0.72);
-      vec3 stars = vec3(0.0);
-      stars += starLayer(dir, 125.0, 0.950 - mwStarBoost * 0.5, 1.32, uTime) * 2.55;
-      stars += starLayer(dir, 245.0, 0.940 - mwStarBoost * 0.85, 1.08, uTime) * 1.75;
-      stars += starLayer(dir, 430.0, 0.928 - mwStarBoost * 1.25, 0.92, uTime) * 1.20;
-      stars += starLayer(dir, 680.0, 0.918 - mwStarBoost * 1.65, 0.78, uTime) * 0.78;
-      sky += stars * starVis * horizonFade;
-
-      // 3. Crisp Subtly Cratered Moon Disc + Delicate Optical Lunar Halation Halo
+      // 3. Crisp Subtly Cratered Moon Disc + Tight Optical Lunar Halo
       vec3 mDir = normalize(uMoonDir);
       float moonAmt = max(dot(dir, mDir), 0.0);
-      // Soft atmospheric lunar optical glare/halation (strictly tight around moon so deep night stays obsidian)
-      sky += vec3(0.18, 0.28, 0.52) * pow(moonAmt, 52.0) * 0.16 * starVis;
-      sky += vec3(0.72, 0.84, 1.00) * pow(moonAmt, 360.0) * 0.36 * starVis;
+      sky += vec3(0.16, 0.26, 0.48) * pow(moonAmt, 64.0) * 0.14 * starVis;
+      sky += vec3(0.72, 0.84, 1.00) * pow(moonAmt, 380.0) * 0.32 * starVis;
 
-      float moonCosEdge = 0.99902;
+      float moonCosEdge = 0.99908;
       if (moonAmt > 0.9985) {
         vec3 mU = normalize(cross(vec3(0.0, 1.0, 0.0), mDir));
         vec3 mV = cross(mDir, mU);
@@ -818,13 +799,12 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
         float discMask = smoothstep(1.03, 0.95, mR);
         if (discMask > 0.001) {
           float limb = sqrt(max(0.0, 1.0 - min(mR * mR, 0.99)));
-          // Subtle lunar maria & fine crater texture
           float maria = fbm(mDisk * 2.5 + vec2(1.7, -0.9));
           float microCrater = fbm(mDisk * 8.0 + vec2(-3.2, 2.1));
           float craterMask = smoothstep(0.42, 0.72, maria) * 0.30 + smoothstep(0.52, 0.80, microCrater) * 0.14;
           float phaseShade = smoothstep(-0.82, 0.52, mDisk.x * 0.78 + mDisk.y * 0.24);
           vec3 moonBase = mix(vec3(0.68, 0.73, 0.82), vec3(1.0, 1.0, 1.0), 1.0 - craterMask);
-          vec3 moonCol = moonBase * (0.52 + 0.48 * limb) * (0.62 + 0.38 * phaseShade) * 2.35;
+          vec3 moonCol = moonBase * (0.52 + 0.48 * limb) * (0.62 + 0.38 * phaseShade) * 2.25;
           sky = mix(sky, moonCol, discMask * clamp(starVis * 1.15, 0.0, 1.0));
         }
       }
@@ -1159,16 +1139,16 @@ export class CoastalEnvironment {
     this.sunLight = new THREE.DirectionalLight(0x88b4ff, 0.82);
     this.sunLight.position.set(110, 130, -95);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    // Tight shadow frustum centered strictly on player car & nearby rivals (zero distant skyscraper shadow cost + 2.5x sharper texels!)
-    this.sunLight.shadow.camera.near = 35;
-    this.sunLight.shadow.camera.far = 210;
-    const d = 38;
+    // Crisp 1024 shadow map tightly locked around the player car (zero skyscraper/palm shadow cost!)
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 40;
+    this.sunLight.shadow.camera.far = 195;
+    const d = 28;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -1177,6 +1157,9 @@ export class CoastalEnvironment {
   }
 
   _buildSkyDome() {
+    const fallbackTex = new THREE.DataTexture(new Uint8Array([2, 4, 10, 255]), 1, 1);
+    fallbackTex.needsUpdate = true;
+
     this.skyUniforms = {
       uTime: { value: 0 },
       uSunDir: { value: this.sunDir.clone() },
@@ -1189,9 +1172,27 @@ export class CoastalEnvironment {
       uSnowFactor: { value: 0.0 },
       uVolcanoFactor: { value: 0.0 },
       uLightning: { value: 0.0 },
+      tMilkyWay: { value: fallbackTex },
+      uHasMilkyWay: { value: 0.0 },
     };
 
-    const skyGeo = new THREE.SphereGeometry(2100, 40, 24);
+    // Decode embedded offline Milky Way photograph onto NIGHT sky dome
+    const mwImg = new Image();
+    mwImg.onload = () => {
+      const mwTex = new THREE.Texture(mwImg);
+      mwTex.wrapS = THREE.RepeatWrapping;
+      mwTex.wrapT = THREE.ClampToEdgeWrapping;
+      mwTex.minFilter = THREE.LinearFilter;
+      mwTex.magFilter = THREE.LinearFilter;
+      mwTex.generateMipmaps = false;
+      mwTex.needsUpdate = true;
+      this.skyUniforms.tMilkyWay.value = mwTex;
+      this.skyUniforms.uHasMilkyWay.value = 1.0;
+      fallbackTex.dispose();
+    };
+    mwImg.src = MILKY_WAY_DATA_URI;
+
+    const skyGeo = new THREE.SphereGeometry(2100, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_SHADER,
@@ -1207,6 +1208,15 @@ export class CoastalEnvironment {
   }
 
   _buildOcean() {
+    let minTrackY = 7.5;
+    if (this.track && this.track.frames) {
+      for (let i = 0; i < this.track.frames.length; i++) {
+        if (this.track.frames[i].pos.y < minTrackY) minTrackY = this.track.frames[i].pos.y;
+      }
+    }
+    // Strictly well below minTrackY - 6 so ocean can NEVER clip or cut off the road on slopes or countdown!
+    this.oceanY = Math.min(-0.2, minTrackY - 7.5);
+
     this.oceanUniforms = {
       uTime: { value: 0 },
       uSunDir: { value: this.sunDir.clone() },
@@ -1224,7 +1234,7 @@ export class CoastalEnvironment {
       uFogDensity: { value: 0.00032 },
     };
 
-    const oceanGeo = new THREE.PlaneGeometry(3800, 3800, 64, 64);
+    const oceanGeo = new THREE.PlaneGeometry(3800, 3800, 56, 56);
     oceanGeo.rotateX(-Math.PI * 0.5);
     const oceanMat = new THREE.ShaderMaterial({
       vertexShader: OCEAN_VERTEX_SHADER,
@@ -1234,7 +1244,7 @@ export class CoastalEnvironment {
     });
 
     this.oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    this.oceanMesh.position.set(160, 0, 80);
+    this.oceanMesh.position.set(160, this.oceanY, 80);
     this.oceanMesh.frustumCulled = false;
     this.group.add(this.oceanMesh);
   }
@@ -1258,7 +1268,8 @@ export class CoastalEnvironment {
 
     const southLand = new THREE.Mesh(new THREE.CylinderGeometry(285, 325, 11.5, 28), this.landMaterial);
     southLand.scale.set(1.42, 1.0, 0.72);
-    southLand.position.set(220, 3.8, 375);
+    // Top surface at y=6.30 (strictly below minTrackY=7.32 so terrain NEVER slices above the start line or slopes!)
+    southLand.position.set(220, 0.55, 375);
     southLand.receiveShadow = true;
     this.group.add(southLand);
 
@@ -1270,7 +1281,8 @@ export class CoastalEnvironment {
 
     const eastLand = new THREE.Mesh(new THREE.CylinderGeometry(165, 200, 10.0, 24), this.landMaterial);
     eastLand.scale.set(0.75, 1.0, 1.6);
-    eastLand.position.set(530, 3.2, 115);
+    // Top surface at y=6.20 (strictly below road height)
+    eastLand.position.set(530, 1.2, 115);
     this.group.add(eastLand);
 
     const eastBeach = new THREE.Mesh(new THREE.CylinderGeometry(188, 224, 2.2, 24), this.sandMaterial);
@@ -2134,7 +2146,7 @@ export class CoastalEnvironment {
         pz = y.baseZ + fwdZ * travel;
         if (dirSign < 0) yaw += Math.PI;
       }
-      const bobY = Math.sin(elapsed * 1.15 + y.phase * 2.1) * 0.22;
+      const bobY = (this.oceanY || 0) + Math.sin(elapsed * 1.15 + y.phase * 2.1) * 0.22;
       const roll = Math.sin(elapsed * 0.92 + y.phase * 1.7) * 0.032;
       const pitch = Math.cos(elapsed * 1.25 + y.phase * 1.3) * 0.018;
 
@@ -2391,8 +2403,8 @@ export class CoastalEnvironment {
   setQualityPreset(preset) {
     const isMax = preset === 'ultra_max';
     const isLow = preset === 'lite';
-    // Sweet-spot crisp 2048 PCFSoftShadowMap on ULTRA MAX, 1024 on ULTRA, 512 on HIGH/LITE
-    const shadowSize = isMax ? 2048 : (preset === 'ultra' ? 1024 : 512);
+    // Crisp 1024 PCFShadowMap strictly around player car on ULTRA MAX/ULTRA, 512 on HIGH/LITE
+    const shadowSize = (isMax || preset === 'ultra') ? 1024 : 512;
     if (this.sunLight && this.sunLight.shadow && this.sunLight.shadow.mapSize.x !== shadowSize) {
       this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
       if (this.sunLight.shadow.map) {

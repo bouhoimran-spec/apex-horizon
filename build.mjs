@@ -24,24 +24,13 @@ const exportPairs = exportMatch[1]
 const threeBody = threeSrc.slice(0, exportMatch.index);
 const threeIIFE = `window.THREE=(function(){\n${threeBody}\nreturn {${exportPairs.join(',')}};\n})();`;
 
-// 2. Wrap vendored Three.js Reflector (r168) cleanly using window.THREE
-const reflectorRaw = fs.readFileSync(path.join(ROOT, 'vendor/Reflector.js'), 'utf8');
-const reflectorBody = reflectorRaw
-  .replace(/^import\s*\{[\s\S]*?\}\s*from\s*['"]three['"];?\s*/m, '')
-  .replace(/export\s*\{\s*Reflector\s*\}\s*;?\s*$/m, '');
-const reflectorBlock = `// === vendor/Reflector.js ===
-const Reflector = (function() {
-const { Color, Matrix4, Mesh, PerspectiveCamera, Plane, ShaderMaterial, UniformsUtils, Vector3, Vector4, WebGLRenderTarget, HalfFloatType } = THREE;
-${reflectorBody}
-return Reflector;
-})();`;
-
-// 3. Concatenate our modular source files cleanly in dependency order, stripping ES import/export syntax
+// 2. Concatenate our modular source files cleanly in dependency order, stripping ES import/export syntax
 const moduleOrder = [
   'src/audio.js',
   'src/bridge.js',
   'src/track.js',
   'src/puddles.js',
+  'src/milkyway.js',
   'src/environment.js',
   'src/car.js',
   'src/physics.js',
@@ -55,13 +44,10 @@ function stripModuleSyntax(code) {
     .replace(/^export\s+(class|function|const|let|var)\s+/gm, '$1 ');
 }
 
-const gameBundle = [
-  reflectorBlock,
-  ...moduleOrder.map((rel) => {
-    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-    return `// === ${rel} ===\n${stripModuleSyntax(content)}`;
-  }),
-].join('\n\n');
+const gameBundle = moduleOrder.map((rel) => {
+  const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  return `// === ${rel} ===\n${stripModuleSyntax(content)}`;
+}).join('\n\n');
 
 const wrappedGame = `(function(){\nconst THREE = window.THREE;\n${gameBundle}\n})();`;
 

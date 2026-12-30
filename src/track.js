@@ -797,6 +797,7 @@ export class CoastalTrack {
       roughness: 0.72,
       metalness: 0.12,
       envMapIntensity: 0.65,
+      side: THREE.DoubleSide,
     });
 
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMaterial);

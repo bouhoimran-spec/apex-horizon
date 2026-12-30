@@ -238,6 +238,17 @@ function createLoftedBodyGeometry(rawSections, stepsPerSeg = 4, radialSegs = 36)
 }
 
 export const SUPERCAR_PAINTS = {
+  obsidian: {
+    name: 'Obsidian Black',
+    swatch: '#12161f',
+    color: 0x0a0d14,
+    sheen: 0x263246,
+    metalness: 0.9,
+    roughness: 0.12,
+    iridescence: 0.16,
+    caliper: 0xe61a24,
+    carbonBody: false,
+  },
   gold: {
     name: 'Liquid Gold',
     swatch: '#d9a438',
@@ -452,7 +463,7 @@ function createMultiSpokeWheel(isFront, rimMat, tireMat, discMat, caliperMat, hu
 
 // Sculpted Curved Aerodynamic Hypercar (Smooth Lofted Body + Teardrop Canopy + Carbon Aero + Active Wing)
 export class HyperSupercar {
-  constructor(initialPaint = 'gold', options = {}) {
+  constructor(initialPaint = 'obsidian', options = {}) {
     this.isAI = Boolean(options.isAI);
     this.root = new THREE.Group();
     // Chassis sub-group pivots smoothly for weight transfer (pitch nose-dive/squat, body roll, suspension heave)
@@ -461,31 +472,17 @@ export class HyperSupercar {
 
     this.carbonTex = getCarbonTextures().map;
 
-    // Materials (clearcoat: 1.0, clearcoatRoughness: 0.05, metalness: 0.92 + crisp Fresnel edge rim-light!)
+    // Deep glossy metallic clearcoat paint (zero washed-out white rim glare!)
     this.paintMaterial = new THREE.MeshPhysicalMaterial({
-      color: 0xdba334,
-      metalness: 0.92,
-      roughness: 0.11,
+      color: 0x0a0d14,
+      metalness: 0.90,
+      roughness: 0.12,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      sheen: 0.42,
-      sheenRoughness: 0.26,
-      sheenColor: new THREE.Color(0xd2e8ff),
-      iridescence: 0.48,
-      iridescenceIOR: 1.40,
-      envMapIntensity: 2.45,
+      clearcoatRoughness: 0.04,
+      iridescence: 0.16,
+      iridescenceIOR: 1.35,
+      envMapIntensity: 1.78,
     });
-    this.paintMaterial.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <dithering_fragment>',
-        `
-          float rimNdotV = max(dot(normalize(vNormal), normalize(vViewPosition)), 0.0);
-          float rimFresnel = pow(1.0 - rimNdotV, 3.4);
-          gl_FragColor.rgb += vec3(0.42, 0.56, 0.78) * rimFresnel * 0.36;
-          #include <dithering_fragment>
-        `
-      );
-    };
 
     this.carbonMaterial = new THREE.MeshPhysicalMaterial({
       map: this.carbonTex,
@@ -977,16 +974,16 @@ export class HyperSupercar {
       this.chassis.add(lowerBlade);
     }
 
-    // Subtle additive ruby-red light-bar optical halation flare (crisp horizontal cinema lens glare)
+    // Crisp ruby-red LED light-bar glow (clean, tight, zero milky washout)
     this.tailHaloMat = new THREE.MeshBasicMaterial({
       map: getGlowTexture(),
-      color: 0xff1628,
+      color: 0xe60c1c,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.18,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const tailHalo = new THREE.Mesh(new THREE.PlaneGeometry(2.65, 0.26), this.tailHaloMat);
+    const tailHalo = new THREE.Mesh(new THREE.PlaneGeometry(2.15, 0.20), this.tailHaloMat);
     tailHalo.position.set(0, 0.60, 2.30);
     this.chassis.add(tailHalo);
 

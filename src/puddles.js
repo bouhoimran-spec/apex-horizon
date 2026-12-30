@@ -1,12 +1,9 @@
 import * as THREE from 'three';
-import { Reflector } from '../vendor/Reflector.js';
 
 const PUDDLE_VERTEX_SHADER = /* glsl */ `
-  uniform mat4 uTextureMatrix;
   attribute float aEdge;
   attribute float aSeed;
 
-  varying vec4 vReflUv;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
   varying float vEdge;
@@ -16,27 +13,28 @@ const PUDDLE_VERTEX_SHADER = /* glsl */ `
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     vWorldNormal = normalize(mat3(modelMatrix) * normal);
-    vReflUv = uTextureMatrix * wp;
     vEdge = aEdge;
     vSeed = aSeed;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
+// Zero-extra-scene-pass wet-tarmac puddle reflection shader:
+// Crisp Fresnel sky sheen + animated rain ripples + projected ruby-red car taillight & warm streetlamp/city wet streaks (1 draw call total!)
 const PUDDLE_FRAGMENT_SHADER = /* glsl */ `
   precision highp float;
 
-  uniform sampler2D tReflect;
   uniform float uTime;
-  uniform float uPlaneY;
   uniform float uNightFactor;
   uniform float uSunsetFactor;
   uniform float uOpacityScale;
   uniform float uRainFactor;
   uniform float uSnowFactor;
   uniform float uVolcanoFactor;
+  uniform vec3 uCarPos;
+  uniform vec3 uCarFwd;
+  uniform float uTailBoost;
 
-  varying vec4 vReflUv;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
   varying float vEdge;
@@ -52,61 +50,79 @@ const PUDDLE_FRAGMENT_SHADER = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
     float dist = length(cameraPosition - vWorldPos);
 
-    // Distance & elevation-plane coherence fade so sloped hills far away stay artifact-free
-    float distFade = 1.0 - smoothstep(65.0, 155.0, dist);
-    float planeFade = 1.0 - smoothstep(0.85, 2.8, abs(vWorldPos.y - uPlaneY));
-    float mask = smoothstep(1.0, 0.18, vEdge) * distFade * planeFade * uOpacityScale;
+    float distFade = 1.0 - smoothstep(75.0, 185.0, dist);
+    float mask = smoothstep(1.0, 0.16, vEdge) * distFade * uOpacityScale;
     if (mask < 0.01) discard;
 
-    // Fine wet-tarmac micro-grain + surface water ripples (amplified in RAIN storm)
+    // Fine wet-tarmac micro-grain + raindrop surface ripples
     vec2 p = vWorldPos.xz;
-    float grain = (hash21(floor(p * 14.0)) - 0.5) * 0.0022;
-    float rainBoost = 1.0 + uRainFactor * 1.45;
-    float ripX = sin(p.x * 2.2 * rainBoost + uTime * (1.6 + uRainFactor * 3.5) + vSeed * 6.28) * cos(p.y * 1.9 - uTime * 1.3);
-    float ripY = cos(p.x * 2.5 - uTime * (1.4 + uRainFactor * 3.0) + vSeed * 3.14) * sin(p.y * 2.2 + uTime * 1.7);
-    float rippleStrength = (0.0018 + uRainFactor * 0.0022 + abs(grain)) * (1.0 - smoothstep(12.0, 85.0, dist)) * max(vReflUv.w, 0.2);
+    float grain = (hash21(floor(p * 11.0)) - 0.5) * 0.06;
+    float rainBoost = 1.0 + uRainFactor * 1.5;
+    float ripX = sin(p.x * 1.8 * rainBoost + uTime * (1.8 + uRainFactor * 3.2) + vSeed * 6.28) * 0.055;
+    float ripZ = cos(p.y * 1.9 * rainBoost - uTime * (1.5 + uRainFactor * 2.8) + vSeed * 3.14) * 0.055;
+    vec3 N = normalize(vWorldNormal + vec3(ripX + grain, 0.0, ripZ - grain));
 
-    vec4 projUv = vReflUv;
-    projUv.x += (ripX * rippleStrength + grain * 0.8);
-    projUv.y += (ripY * rippleStrength + grain * 0.8);
+    float NdotV = clamp(dot(N, V), 0.0, 1.0);
+    float fresnel = 0.22 + 0.78 * pow(1.0 - NdotV, 2.8);
 
-    if (projUv.w <= 0.001) discard;
-    vec3 reflCol = texture2DProj(tReflect, projUv).rgb;
+    // Base glossy sky/horizon reflection matched to active weather
+    vec3 R = reflect(-V, N);
+    vec3 skyNight = mix(vec3(0.03, 0.06, 0.14), vec3(0.11, 0.17, 0.30), clamp(1.0 - abs(R.y) * 2.0, 0.0, 1.0));
+    vec3 skyDay = mix(vec3(0.28, 0.44, 0.62), vec3(0.56, 0.70, 0.86), clamp(1.0 - abs(R.y) * 1.8, 0.0, 1.0));
+    vec3 skySunset = mix(vec3(0.22, 0.11, 0.16), vec3(0.75, 0.36, 0.18), clamp(1.0 - abs(R.y) * 1.8, 0.0, 1.0));
+    vec3 skySnow = vec3(0.14, 0.22, 0.34);
+    vec3 skyVolcano = mix(vec3(0.26, 0.06, 0.02), vec3(0.92, 0.32, 0.06), clamp(1.0 - abs(R.y) * 2.0, 0.0, 1.0));
 
-    // Realistic Fresnel on damp charcoal asphalt
-    float NdotV = clamp(dot(normalize(vWorldNormal), V), 0.0, 1.0);
-    float fresnel = 0.28 + 0.72 * pow(1.0 - NdotV, 2.6);
+    float dayF = max(0.0, 1.0 - uNightFactor - uSunsetFactor);
+    vec3 reflCol = skyDay * dayF + skySunset * uSunsetFactor + skyNight * uNightFactor;
+    reflCol = mix(reflCol, skySnow, uSnowFactor);
+    reflCol = mix(reflCol, skyVolcano, uVolcanoFactor);
 
-    // Weather-aware reflection tint (crisp night/rain, frosty snow, fiery volcano glow)
-    vec3 wetTint = mix(vec3(0.76, 0.80, 0.86), vec3(1.12, 1.08, 1.15), uNightFactor + uSunsetFactor * 0.5);
-    wetTint = mix(wetTint, vec3(0.85, 0.94, 1.08), uSnowFactor);
-    wetTint = mix(wetTint, vec3(1.32, 0.78, 0.52), uVolcanoFactor);
-    vec3 finalCol = reflCol * wetTint;
+    // Warm amber streetlamp & downtown skyline vertical reflection streaks on wet tarmac (NIGHT / RAIN / VOLCANO)
+    float nightVis = max(uNightFactor, uSunsetFactor * 0.6);
+    if (nightVis > 0.05) {
+      float lampWave = pow(max(0.0, cos((p.y + ripZ * 18.0) * 0.17)), 6.0);
+      float cityBand = smoothstep(14.0, -18.0, p.x) * (0.45 + 0.55 * sin(p.y * 0.34 + p.x * 0.22 + ripX * 14.0));
+      vec3 warmAmber = mix(vec3(0.95, 0.62, 0.22), vec3(1.15, 0.42, 0.12), uVolcanoFactor);
+      vec3 coolCity = vec3(0.24, 0.46, 0.85);
+      reflCol += warmAmber * (lampWave * 0.46 + max(0.0, cityBand) * 0.34) * nightVis * (0.7 + 0.45 * uRainFactor);
+      reflCol += coolCity * pow(max(0.0, sin(p.y * 0.23 - p.x * 0.15)), 4.0) * 0.20 * nightVis * (1.0 - uVolcanoFactor);
+    }
 
-    // Blend Reflector (~38% in NIGHT, deeper ~54% in RAIN, subtle ~22% icy sheen in SNOW)
-    float baseBlend = 0.34 + 0.10 * fresnel + uNightFactor * 0.06 + uRainFactor * 0.16 - uSnowFactor * 0.14;
+    // Crisp real-time projected player ruby-red LED taillight reflection streak directly behind car!
+    vec2 toFrag = vWorldPos.xz - uCarPos.xz;
+    vec2 fwd2 = normalize(uCarFwd.xz + vec2(0.0001, 0.0));
+    vec2 right2 = vec2(-fwd2.y, fwd2.x);
+    float along = dot(toFrag, fwd2);   // positive = ahead of car, negative = behind car
+    float across = dot(toFrag, right2);
+
+    // Twin taillight streaks trailing cleanly behind the rear bumper (-1.8m .. -16m)
+    float tailTrail = smoothstep(-0.8, -2.4, along) * exp(-max(0.0, -along - 2.0) * 0.22);
+    float twinL = exp(-pow((across + 0.62 + ripX * 1.6) * 2.1, 2.0));
+    float twinR = exp(-pow((across - 0.62 + ripX * 1.6) * 2.1, 2.0));
+    float centerBar = exp(-pow((across + ripX * 1.2) * 1.15, 2.0)) * 0.55;
+    float tailStreak = tailTrail * (twinL + twinR + centerBar) * uTailBoost;
+    reflCol += vec3(1.55, 0.09, 0.16) * tailStreak * (0.48 + 0.52 * nightVis);
+
+    // Crisp ice-white xenon headlight wet streak projecting ahead of the car (+2.2m .. +26m)
+    float headTrail = smoothstep(1.6, 4.2, along) * exp(-max(0.0, along - 3.6) * 0.095);
+    float headBeam = exp(-pow((across + ripX * 2.2) * 0.38, 2.0));
+    reflCol += vec3(0.55, 0.72, 0.98) * headTrail * headBeam * 0.36 * nightVis;
+
+    float baseBlend = 0.28 + 0.14 * fresnel + uNightFactor * 0.06 + uRainFactor * 0.16 - uSnowFactor * 0.12;
     float alpha = mask * baseBlend;
-    gl_FragColor = vec4(finalCol, clamp(alpha, 0.0, 0.58));
+    gl_FragColor = vec4(reflCol, clamp(alpha, 0.0, 0.58));
   }
 `;
 
-// True Planar Mirror-Reflection Road Puddle System driven by THREE.Reflector
+// Zero-Extra-Pass Lightweight Wet Road Puddle & Projected Light-Streak Reflection System (1 draw call!)
 export class MirrorPuddleSystem {
   constructor(scene, track) {
     this.scene = scene;
     this.track = track;
     this.enabled = true;
-    this.texW = 384;
-    this.texH = 256;
-    this._skipDuringReflect = [];
-    this._skipPrevStates = [];
-
-    this._invMat = new THREE.Matrix4();
-    this._rotMat = new THREE.Matrix4();
-    this._yAxis = new THREE.Vector3();
-
+    this._carFwd = new THREE.Vector3(0, 0, -1);
     this._buildPuddleMesh();
-    this._buildReflector(this.texW, this.texH);
   }
 
   _isNearRamp(u) {
@@ -126,7 +142,6 @@ export class MirrorPuddleSystem {
     const seeds = [];
     const indices = [];
 
-    // Deterministic seeded PRNG so puddle placement is repeatable & scenic
     let seed = 7331;
     const rand = () => {
       seed = (seed * 48271) % 2147483647;
@@ -136,7 +151,7 @@ export class MirrorPuddleSystem {
     const totalLen = this.track.totalLength;
     const stepM = 19.0;
     const count = Math.floor(totalLen / stepM);
-    const segs = 20;
+    const segs = 16;
     const hw = this.track.halfWidth;
 
     let vertBase = 0;
@@ -147,80 +162,68 @@ export class MirrorPuddleSystem {
         .addScaledVector(fC.right, latCenter)
         .addScaledVector(fC.up, 0.028);
 
-      // Center vertex (edge = 0)
       positions.push(centerPt.x, centerPt.y, centerPt.z);
       normals.push(fC.up.x, fC.up.y, fC.up.z);
       edges.push(0.0);
       seeds.push(pSeed);
 
-      // Mid ring (edge = 0.45) + Outer organic rim (edge = 1.0)
       const rings = [0.62, 1.0];
       for (let rIdx = 0; rIdx < rings.length; rIdx++) {
         const rFrac = rings[rIdx];
         for (let a = 0; a < segs; a++) {
           const theta = (a / segs) * Math.PI * 2;
-          const wobble =
-            1.0 +
-            0.22 * Math.sin(theta * 2.0 + pSeed * 11.3) +
-            0.14 * Math.cos(theta * 3.0 - pSeed * 7.1) +
-            0.08 * Math.sin(theta * 5.0 + pSeed * 4.7);
+          const wobble = 1.0
+            + 0.24 * Math.sin(theta * 3.0 + pSeed * 12.0)
+            + 0.14 * Math.cos(theta * 5.0 - pSeed * 7.0);
+          const localR = rx * rFrac * wobble;
+          const localZ = rz * rFrac * wobble;
+          const dx = Math.cos(theta) * localR;
+          const dz = Math.sin(theta) * localZ;
 
-          const localRight = Math.cos(theta) * rx * wobble * rFrac;
-          const localAlong = Math.sin(theta) * rz * wobble * rFrac;
+          const uPt = ((uCenter + dz / totalLen) % 1 + 1) % 1;
+          const latPt = THREE.MathUtils.clamp(latCenter + dx, -(hw - 0.55), hw - 0.55);
+          const fP = this.track.getFrameAtU(uPt);
+          const wp = fP.pos.clone()
+            .addScaledVector(fP.right, latPt)
+            .addScaledVector(fP.up, 0.028);
 
-          const clampedLat = THREE.MathUtils.clamp(latCenter + localRight, -(hw - 0.55), hw - 0.55);
-          const uSample = uCenter + localAlong / totalLen;
-          const f = this.track.getFrameAtU(uSample);
-
-          const pt = f.pos.clone()
-            .addScaledVector(f.right, clampedLat)
-            .addScaledVector(f.up, 0.028);
-
-          positions.push(pt.x, pt.y, pt.z);
-          normals.push(f.up.x, f.up.y, f.up.z);
-          edges.push(rIdx === 0 ? 0.35 : 1.0);
+          positions.push(wp.x, wp.y, wp.z);
+          normals.push(fP.up.x, fP.up.y, fP.up.z);
+          edges.push(rIdx === 0 ? 0.45 : 1.0);
           seeds.push(pSeed);
         }
       }
 
-      // Inner fan triangles facing UPWARD (+Y): (center, a, next) since right x tangent = +up
+      const ring1Start = vertBase + 1;
+      const ring2Start = vertBase + 1 + segs;
       for (let a = 0; a < segs; a++) {
         const next = (a + 1) % segs;
-        indices.push(vertBase, vertBase + 1 + a, vertBase + 1 + next);
-      }
-      // Outer skirt quads facing UPWARD (+Y): (r0+a, r1+a, r0+next) and (r0+next, r1+a, r1+next)
-      const r0 = vertBase + 1;
-      const r1 = vertBase + 1 + segs;
-      for (let a = 0; a < segs; a++) {
-        const next = (a + 1) % segs;
-        indices.push(r0 + a, r1 + a, r0 + next);
-        indices.push(r0 + next, r1 + a, r1 + next);
+        indices.push(vertBase, ring1Start + next, ring1Start + a);
+        indices.push(ring1Start + a, ring1Start + next, ring2Start + a);
+        indices.push(ring1Start + next, ring2Start + next, ring2Start + a);
       }
 
       vertBase += 1 + segs * 2;
     };
 
-    // Hero mirror puddles right along the start/finish waterfront boulevard & chase corridor
-    addPuddle(0.005, 1.4, 4.8, 12.0, 0.17);
-    addPuddle(0.010, -2.0, 5.0, 13.0, 0.43);
-    addPuddle(0.018, 1.2, 5.2, 13.5, 0.71);
-    addPuddle(0.028, -2.2, 4.8, 12.5, 0.29);
-    addPuddle(0.038, 1.6, 5.0, 13.5, 0.56);
-    addPuddle(0.048, -1.6, 4.8, 13.0, 0.82);
-    addPuddle(0.058, 1.4, 5.2, 14.0, 0.34);
+    // Hero foreground wet puddles right along start/downtown straight
+    addPuddle(0.004, 0.0, 5.2, 13.0, 0.11);
+    addPuddle(0.012, -2.0, 4.4, 11.5, 0.27);
+    addPuddle(0.019, 2.2, 4.2, 10.5, 0.43);
+    addPuddle(0.028, -0.8, 4.8, 12.0, 0.61);
 
-    // Organic mirror puddles distributed continuously around the entire circuit
     for (let i = 0; i < count; i++) {
-      const u = ((i + 0.35 + rand() * 0.4) / count) % 1;
+      const u = (i / count + rand() * 0.004) % 1;
       if (this._isNearRamp(u)) continue;
-      const side = (i % 2 === 0 ? -1 : 1);
-      const lat = side * (1.5 + rand() * 5.2);
-      const rx = 2.4 + rand() * 2.1;
-      const rz = 5.2 + rand() * 5.4;
+      if (rand() < 0.26) continue;
+
+      const side = rand() > 0.5 ? 1 : -1;
+      const lat = side * (0.6 + rand() * (hw - 4.4));
+      const rx = 2.6 + rand() * 2.4;
+      const rz = 5.5 + rand() * 6.5;
       addPuddle(u, lat, rx, rz, rand());
 
-      // Occasional paired puddle on opposite lane
-      if (rand() > 0.55) {
+      if (rand() > 0.58) {
         const lat2 = -side * (2.2 + rand() * 4.5);
         addPuddle((u + 0.0035) % 1, lat2, 2.0 + rand() * 1.6, 4.5 + rand() * 4.2, rand());
       }
@@ -237,16 +240,16 @@ export class MirrorPuddleSystem {
       vertexShader: PUDDLE_VERTEX_SHADER,
       fragmentShader: PUDDLE_FRAGMENT_SHADER,
       uniforms: {
-        tReflect: { value: null },
-        uTextureMatrix: { value: new THREE.Matrix4() },
         uTime: { value: 0 },
-        uPlaneY: { value: 7.5 },
-        uNightFactor: { value: 0 },
-        uSunsetFactor: { value: 0 },
+        uNightFactor: { value: 1.0 },
+        uSunsetFactor: { value: 0.0 },
         uOpacityScale: { value: 1.0 },
         uRainFactor: { value: 0.0 },
         uSnowFactor: { value: 0.0 },
         uVolcanoFactor: { value: 0.0 },
+        uCarPos: { value: new THREE.Vector3() },
+        uCarFwd: { value: new THREE.Vector3(0, 0, -1) },
+        uTailBoost: { value: 1.0 },
       },
       transparent: true,
       depthWrite: false,
@@ -261,142 +264,39 @@ export class MirrorPuddleSystem {
     this.scene.add(this.puddleMesh);
   }
 
-  _buildReflector(width, height) {
-    if (this.reflector) {
-      this.scene.remove(this.reflector);
-      this.reflector.dispose();
-    }
+  // Kept as clean no-ops for interface compatibility (zero second scene pass needed!)
+  setReflectionSkipObjects() {}
+  invalidateReflection() {}
 
-    const planeGeo = new THREE.PlaneGeometry(2, 2);
-    const reflector = new Reflector(planeGeo, {
-      color: 0xffffff,
-      textureWidth: width,
-      textureHeight: height,
-      clipBias: 0.003,
-      multisample: 0,
-    });
-
-    // Invisible driver plane: executes the real planar Reflector pass before puddles render, writes zero pixels itself
-    reflector.material.colorWrite = false;
-    reflector.material.depthWrite = false;
-    reflector.material.depthTest = false;
-    reflector.frustumCulled = false;
-    reflector.renderOrder = -10;
-
-    const origBeforeRender = reflector.onBeforeRender;
-    const self = this;
-    this._frameCounter = 0;
-    this._forceNextRender = true;
-
-    reflector.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
-      if (!self.enabled) return;
-
-      // Clean planar reflection throttling: render every 2nd frame (or 4th on dry DAY), always fresh on weather/resize/boot!
-      const stride = self.puddleMaterial.uniforms.uOpacityScale.value <= 0.16 ? 4 : 2;
-      const shouldRender = self._forceNextRender || (self._frameCounter % stride === 0);
-      self._frameCounter = (self._frameCounter + 1) & 0x7fffffff;
-      if (!shouldRender) return;
-      self._forceNextRender = false;
-
-      const prevVis = self.puddleMesh.visible;
-      self.puddleMesh.visible = false;
-
-      // Temporarily hide camera-space weather/particle systems that don't reflect on road puddles
-      const hidden = self._skipDuringReflect;
-      const prevStates = self._skipPrevStates;
-      for (let i = 0; i < hidden.length; i++) {
-        prevStates[i] = hidden[i].visible;
-        hidden[i].visible = false;
-      }
-
-      // Ensure reflector virtual pass renders into its HalfFloat RT without double-tonemapping
-      const prevTone = renderer.toneMapping;
-      renderer.toneMapping = THREE.NoToneMapping;
-
-      origBeforeRender.call(this, renderer, scene, camera, geometry, material, group);
-
-      renderer.toneMapping = prevTone;
-      self.puddleMesh.visible = prevVis;
-      for (let i = 0; i < hidden.length; i++) {
-        hidden[i].visible = prevStates[i];
-      }
-
-      // Convert reflector's local-space textureMatrix to world-space projective matrix for road puddles
-      self._invMat.copy(reflector.matrixWorld).invert();
-      self.puddleMaterial.uniforms.uTextureMatrix.value
-        .copy(reflector.material.uniforms.textureMatrix.value)
-        .multiply(self._invMat);
-    };
-
-    this.reflector = reflector;
-    this.puddleMaterial.uniforms.tReflect.value = reflector.getRenderTarget().texture;
-    this.scene.add(reflector);
+  setQuality(preset) {
+    this.enabled = preset !== 'lite';
+    this.puddleMesh.visible = this.enabled;
   }
 
-  setReflectionSkipObjects(objs) {
-    this._skipDuringReflect = objs.filter(Boolean);
-    this._skipPrevStates = new Array(this._skipDuringReflect.length);
-  }
-
-  invalidateReflection() {
-    this._forceNextRender = true;
-  }
-
-  setQuality(preset, isSoftware = false, viewW = window.innerWidth, viewH = window.innerHeight) {
-    if (preset === 'lite') {
-      this.enabled = false;
-      this.puddleMesh.visible = false;
-      if (this.reflector) this.reflector.visible = false;
-      return;
-    }
-
-    this.enabled = true;
-    this.puddleMesh.visible = true;
-    if (this.reflector) this.reflector.visible = true;
-
-    // 0.45x viewport resolution (clamped cleanly for crisp wet reflections at low mobile fill-rate cost!)
-    const scale = isSoftware ? 0.34 : (preset === 'high' ? 0.38 : 0.45);
-    const maxDim = isSoftware ? 320 : 480;
-    const targetW = Math.max(192, Math.min(maxDim, Math.round(viewW * scale)));
-    const targetH = Math.max(128, Math.min(maxDim, Math.round(viewH * scale)));
-    if (targetW !== this.texW || targetH !== this.texH) {
-      this.texW = targetW;
-      this.texH = targetH;
-      this._buildReflector(targetW, targetH);
-    }
-    this._forceNextRender = true;
-  }
-
-  update(elapsed, playerSample, nightFactor, sunsetFactor, weatherMode = 'night') {
+  update(elapsed, playerSample, nightFactor, sunsetFactor, weatherMode = 'night', carPos = null, carQuat = null, braking = false) {
     if (!this.enabled || !playerSample) return;
-
-    if (this._lastWeather !== weatherMode) {
-      this._lastWeather = weatherMode;
-      this._forceNextRender = true;
-    }
-
-    // Position the Reflector plane right on the road plane beneath the car / immediate foreground
-    const f = playerSample.frame;
-    this.reflector.position.copy(f.pos).addScaledVector(f.up, 0.02);
-
-    // Reflector reflects across local +Z -> align basis (X=right, Y=up x right, Z=up), det = +1
-    this._yAxis.crossVectors(f.up, f.right).normalize();
-    this._rotMat.makeBasis(f.right, this._yAxis, f.up);
-    this.reflector.quaternion.setFromRotationMatrix(this._rotMat);
-    this.reflector.updateMatrixWorld(true);
 
     const u = this.puddleMaterial.uniforms;
     u.uTime.value = elapsed;
-    u.uPlaneY.value = f.pos.y;
     u.uNightFactor.value = nightFactor;
     u.uSunsetFactor.value = sunsetFactor;
     u.uRainFactor.value = weatherMode === 'rain' ? 1.0 : 0.0;
     u.uSnowFactor.value = weatherMode === 'snow' ? 1.0 : 0.0;
     u.uVolcanoFactor.value = weatherMode === 'volcano' ? 1.0 : 0.0;
-    // Matte dry daytime asphalt vs glossy mirror puddles in NIGHT / RAIN / SUNSET / VOLCANO
+
+    if (carPos) {
+      u.uCarPos.value.copy(carPos);
+    }
+    if (carQuat) {
+      this._carFwd.set(0, 0, -1).applyQuaternion(carQuat);
+      u.uCarFwd.value.copy(this._carFwd);
+    }
+    u.uTailBoost.value = braking ? 1.65 : 1.05;
+
+    // Matte dry daytime asphalt vs glossy wet tarmac in NIGHT / RAIN / SUNSET / VOLCANO
     const wetNeed = weatherMode === 'rain'
       ? 1.0
       : Math.max(nightFactor, sunsetFactor * 0.72, weatherMode === 'volcano' ? 0.85 : 0);
-    u.uOpacityScale.value = 0.12 + wetNeed * 0.88;
+    u.uOpacityScale.value = 0.08 + wetNeed * 0.92;
   }
 }
