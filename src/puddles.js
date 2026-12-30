@@ -320,7 +320,7 @@ export class MirrorPuddleSystem {
     this.puddleMesh.visible = true;
     if (this.reflector) this.reflector.visible = true;
 
-    const targetSize = isSoftware ? 256 : ((preset === 'ultra' || preset === 'ultra_max') ? 512 : 384);
+    const targetSize = isSoftware ? 256 : ((preset === 'ultra' || preset === 'ultra_max') ? 384 : 256);
     if (targetSize !== this.texSize) {
       this.texSize = targetSize;
       this._buildReflector(targetSize);

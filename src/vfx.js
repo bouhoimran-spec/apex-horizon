@@ -304,17 +304,17 @@ export class CinematicPostPipeline {
       this.bloomScale = 0.25;
     } else if (preset === 'high') {
       this.enabled = true;
-      this.bloomScale = 0.45;
+      this.bloomScale = 0.38;
       this.blurPasses = 1;
     } else if (preset === 'ultra') {
       this.enabled = true;
-      this.bloomScale = 0.55;
-      this.blurPasses = 2;
+      this.bloomScale = 0.45;
+      this.blurPasses = 1;
     } else {
-      // ultra_max
+      // ultra_max: crisp half-resolution selective bloom (1 separable pass -> buttery 60 FPS mobile!)
       this.enabled = true;
-      this.bloomScale = 0.62;
-      this.blurPasses = 2;
+      this.bloomScale = 0.50;
+      this.blurPasses = 1;
     }
     this.resize(width, height);
   }
@@ -626,24 +626,35 @@ export class RacingVFXSystem {
   }
 
   update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night') {
+    if (!this._v1) {
+      this._v1 = new THREE.Vector3();
+      this._v2 = new THREE.Vector3();
+      this._v3 = new THREE.Vector3();
+    }
+    const v1 = this._v1;
+    const v2 = this._v2;
+    const v3 = this._v3;
+
     // 1. Emit rear tire drift smoke & persistent dark skid marks
     if (player.grounded && player.driftSlip > 0.24 && player.speedKmh > 32) {
       this.smokeEmitAccum += dt * (28 * player.driftSlip);
       this.skidEmitAccum += dt * (player.speedKmh * 0.36);
 
-      const leftRear = new THREE.Vector3(-0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
-      const rightRear = new THREE.Vector3(0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
+      v1.set(-0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
+      v2.set(0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
 
       while (this.smokeEmitAccum >= 1) {
         this.smokeEmitAccum -= 1;
-        this.emitSmoke(leftRear, player.vel, player.driftSlip);
-        this.emitSmoke(rightRear, player.vel, player.driftSlip);
+        this.emitSmoke(v1, player.vel, player.driftSlip);
+        this.emitSmoke(v2, player.vel, player.driftSlip);
       }
 
       if (this.skidEmitAccum >= 1) {
         this.skidEmitAccum = 0;
-        this.stampSkid(leftRear.setY(player.pos.y), player.worldQuat);
-        this.stampSkid(rightRear.setY(player.pos.y), player.worldQuat);
+        v1.y = player.pos.y;
+        v2.y = player.pos.y;
+        this.stampSkid(v1, player.worldQuat);
+        this.stampSkid(v2, player.worldQuat);
       }
     }
 
@@ -651,48 +662,46 @@ export class RacingVFXSystem {
     const isRain = weatherMode === 'rain';
     const isSnow = weatherMode === 'snow';
     const isVolcano = weatherMode === 'volcano';
-    const sprayRateMult = isRain ? 1.85 : (isSnow ? 1.45 : (isVolcano ? 0.65 : 1.0));
-    const sprayOpBoost = isRain ? 1.35 : (isSnow ? 1.25 : 0.92);
+    const sprayRateMult = isRain ? 1.65 : (isSnow ? 1.35 : (isVolcano ? 0.65 : 1.0));
+    const sprayOpBoost = isRain ? 1.32 : (isSnow ? 1.22 : 0.90);
     const sprayTint = isSnow ? 0xeef8ff : (isVolcano ? 0xff9a66 : 0xd8ecfa);
 
     if (player.grounded && player.speedKmh > 55) {
       const spdRatio = THREE.MathUtils.clamp((player.speedKmh - 55) / 230, 0.18, 1.0);
-      this.sprayEmitAccum += dt * (16 + spdRatio * 24) * sprayRateMult;
+      this.sprayEmitAccum += dt * (14 + spdRatio * 20) * sprayRateMult;
       while (this.sprayEmitAccum >= 1) {
         this.sprayEmitAccum -= 1;
-        const lSpray = new THREE.Vector3(-0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
-        const rSpray = new THREE.Vector3(0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
-        this.emitSpray(lSpray, player.vel, spdRatio * sprayOpBoost, sprayTint);
-        this.emitSpray(rSpray, player.vel, spdRatio * sprayOpBoost, sprayTint);
+        v1.set(-0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
+        v2.set(0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
+        this.emitSpray(v1, player.vel, spdRatio * sprayOpBoost, sprayTint);
+        this.emitSpray(v2, player.vel, spdRatio * sprayOpBoost, sprayTint);
       }
     }
 
-    // 2b. Wet-road water spray / frosty mist behind nearby AI rival supercars (within 95m)
+    // 2b. Wet-road water spray / frosty mist behind nearby AI rival supercars (within 90m)
     if (rivals && rivals.length > 0 && cameraPos) {
-      this.rivalSprayAccum += dt * 18 * sprayRateMult;
+      this.rivalSprayAccum += dt * 16 * sprayRateMult;
       if (this.rivalSprayAccum >= 1) {
         this.rivalSprayAccum = 0;
-        const tmpVel = new THREE.Vector3();
         for (let i = 0; i < rivals.length; i++) {
           const r = rivals[i];
           if (!r.model.root.visible || r.speed < 15) continue;
-          if (r.pos.distanceToSquared(cameraPos) > 9025) continue; // > 95m skip
+          if (r.pos.distanceToSquared(cameraPos) > 8100) continue;
           const spdRatio = THREE.MathUtils.clamp((r.speed * 3.6 - 55) / 230, 0.18, 0.92);
-          tmpVel.set(0, 0, -r.speed).applyQuaternion(r.quat);
-          const lS = new THREE.Vector3(-0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
-          const rS = new THREE.Vector3(0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
-          this.emitSpray(lS, tmpVel, spdRatio * 0.88 * sprayOpBoost, sprayTint);
-          this.emitSpray(rS, tmpVel, spdRatio * 0.88 * sprayOpBoost, sprayTint);
+          v3.set(0, 0, -r.speed).applyQuaternion(r.quat);
+          v1.set(-0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
+          v2.set(0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
+          this.emitSpray(v1, v3, spdRatio * 0.88 * sprayOpBoost, sprayTint);
+          this.emitSpray(v2, v3, spdRatio * 0.88 * sprayOpBoost, sprayTint);
         }
       }
     }
 
     // 3. Emit golden-orange guardrail scrape sparks continuously while scraping
     if (player.scrapingWall && player.speedKmh > 35) {
-      const sideX = player.scrapeSide * 1.05;
-      const scrapePos = new THREE.Vector3(sideX, 0.45, 0.2).applyQuaternion(player.worldQuat).add(player.pos);
-      const inward = new THREE.Vector3(-player.scrapeSide, 0.35, 0).applyQuaternion(player.worldQuat).normalize();
-      this.emitSparks(scrapePos, player.vel, inward, 3, player.pos.y + 0.06);
+      v1.set(player.scrapeSide * 1.05, 0.45, 0.2).applyQuaternion(player.worldQuat).add(player.pos);
+      v2.set(-player.scrapeSide, 0.35, 0).applyQuaternion(player.worldQuat).normalize();
+      this.emitSparks(v1, player.vel, v2, 3, player.pos.y + 0.06);
     }
 
     // Update smoke pool
@@ -726,7 +735,7 @@ export class RacingVFXSystem {
       p.sprite.material.opacity = (1 - t) * (1 - t) * p.baseOpacity;
     }
 
-    // Update spark pool with gravity & asphalt bounce
+    // Update spark pool with gravity & asphalt bounce (zero Vector3 clone per spark!)
     for (const s of this.sparks) {
       if (s.age >= s.life) continue;
       s.age += dt;
@@ -740,7 +749,8 @@ export class RacingVFXSystem {
         s.mesh.position.y = s.groundY;
         s.vel.y = Math.abs(s.vel.y) * 0.45;
       }
-      s.mesh.lookAt(s.mesh.position.clone().add(s.vel));
+      v1.copy(s.mesh.position).add(s.vel);
+      s.mesh.lookAt(v1);
       const fade = 1 - s.age / s.life;
       s.mesh.scale.set(fade, fade, 0.4 + fade * 0.9);
     }

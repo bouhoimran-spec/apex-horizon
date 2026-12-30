@@ -356,6 +356,58 @@ export class RacingAudioEngine {
     }
   }
 
+  triggerTaxiDoor(isBoarding = true) {
+    if (!this.started || !this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Damped solid luxury car door thud (96 Hz -> 34 Hz)
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(96, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(34, now + 0.12);
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(0.32, now + 0.008);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    thudOsc.connect(thudGain).connect(this.dryBus);
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.17);
+
+    // 2. Crisp mechanical latch click
+    if (this.noiseBuffer) {
+      const clickSrc = ctx.createBufferSource();
+      clickSrc.buffer = this.noiseBuffer;
+      const clickBp = ctx.createBiquadFilter();
+      clickBp.type = 'bandpass';
+      clickBp.frequency.setValueAtTime(1900, now);
+      clickBp.Q.value = 3.2;
+      const clickGain = ctx.createGain();
+      clickGain.gain.setValueAtTime(0.001, now);
+      clickGain.gain.linearRampToValueAtTime(0.11, now + 0.005);
+      clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      clickSrc.connect(clickBp).connect(clickGain).connect(this.dryBus);
+      clickSrc.start(now);
+      clickSrc.stop(now + 0.055);
+    }
+
+    // 3. Subtle luxury chime (2-note boarding chime or 3-note warm fare payout chime)
+    const notes = isBoarding ? [587.33, 880.0] : [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const t0 = now + 0.09 + idx * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.075, t0 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+      osc.connect(g).connect(this.dryBus);
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    });
+  }
+
   update(dt, state) {
     if (!this.started || !this.ctx) return;
     const now = this.ctx.currentTime;

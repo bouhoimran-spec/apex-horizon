@@ -1481,14 +1481,37 @@ export class CoastalEnvironment {
   }
 
   _buildWeatherParticles() {
-    // 1. RAIN: 1,400 angled 3D raindrop streaks lit by headlights
-    const rainCount = 1400;
+    // Pre-allocated scratch colors for zero-GC-churn 60 FPS updates
+    this._c = {
+      fogDay: new THREE.Color(0x90c4f0),
+      fogSunset: new THREE.Color(0xdd8252),
+      fogNight: new THREE.Color(0x030712),
+      fogOut: new THREE.Color(),
+      skyHorizDay: new THREE.Color(0x8ecaff),
+      skyHorizSunset: new THREE.Color(0xf58442),
+      skyHorizNight: new THREE.Color(0x040a18),
+      skyZenDay: new THREE.Color(0x1656c6),
+      skyZenSunset: new THREE.Color(0x28275c),
+      skyZenNight: new THREE.Color(0x01030a),
+      sunDay: new THREE.Color(0xfff5e2),
+      sunSunset: new THREE.Color(0xff9248),
+      sunNight: new THREE.Color(0x88b4ff),
+      hemiDay: new THREE.Color(0x98ceff),
+      hemiSunset: new THREE.Color(0xff9b6a),
+      hemiNight: new THREE.Color(0x263c60),
+      gndDay: new THREE.Color(0x2a3340),
+      gndSunset: new THREE.Color(0x241c24),
+      gndNight: new THREE.Color(0x101622),
+    };
+
+    // 1. RAIN: 720 angled 3D raindrop streaks (lush mobile-friendly density)
+    const rainCount = 720;
     const rainPos = new Float32Array(rainCount * 6);
     this.rainSeeds = new Float32Array(rainCount * 3);
     for (let i = 0; i < rainCount; i++) {
-      const rx = (Math.random() - 0.5) * 85;
-      const ry = Math.random() * 38;
-      const rz = (Math.random() - 0.5) * 85;
+      const rx = (Math.random() - 0.5) * 78;
+      const ry = Math.random() * 34;
+      const rz = (Math.random() - 0.5) * 78;
       this.rainSeeds[i * 3] = rx;
       this.rainSeeds[i * 3 + 1] = ry;
       this.rainSeeds[i * 3 + 2] = rz;
@@ -1512,14 +1535,14 @@ export class CoastalEnvironment {
     this.rainLines.visible = false;
     this.scene.add(this.rainLines);
 
-    // 2. SNOW: 1,500 swirling 3D snowflakes
-    const snowCount = 1500;
+    // 2. SNOW: 760 swirling 3D snowflakes
+    const snowCount = 760;
     const snowPos = new Float32Array(snowCount * 3);
     this.snowSeeds = new Float32Array(snowCount * 3);
     for (let i = 0; i < snowCount; i++) {
-      const sx = (Math.random() - 0.5) * 90;
-      const sy = Math.random() * 38;
-      const sz = (Math.random() - 0.5) * 90;
+      const sx = (Math.random() - 0.5) * 82;
+      const sy = Math.random() * 34;
+      const sz = (Math.random() - 0.5) * 82;
       this.snowSeeds[i * 3] = sx;
       this.snowSeeds[i * 3 + 1] = sy;
       this.snowSeeds[i * 3 + 2] = sz;
@@ -1531,7 +1554,7 @@ export class CoastalEnvironment {
     snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
     const snowMat = new THREE.PointsMaterial({
       map: createSoftDiscTexture('rgba(240,248,255,0.95)', 'rgba(220,238,255,0)'),
-      size: 0.52,
+      size: 0.56,
       transparent: true,
       opacity: 0.85,
       depthWrite: false,
@@ -1541,14 +1564,14 @@ export class CoastalEnvironment {
     this.snowPoints.visible = false;
     this.scene.add(this.snowPoints);
 
-    // 3. VOLCANO: 900 glowing falling/drifting embers & fiery ash
-    const emberCount = 900;
+    // 3. VOLCANO: 480 glowing falling/drifting embers & fiery ash
+    const emberCount = 480;
     const emberPos = new Float32Array(emberCount * 3);
     this.emberSeeds = new Float32Array(emberCount * 3);
     for (let i = 0; i < emberCount; i++) {
-      const ex = (Math.random() - 0.5) * 95;
-      const ey = Math.random() * 36;
-      const ez = (Math.random() - 0.5) * 95;
+      const ex = (Math.random() - 0.5) * 88;
+      const ey = Math.random() * 34;
+      const ez = (Math.random() - 0.5) * 88;
       this.emberSeeds[i * 3] = ex;
       this.emberSeeds[i * 3 + 1] = ey;
       this.emberSeeds[i * 3 + 2] = ez;
@@ -1561,7 +1584,7 @@ export class CoastalEnvironment {
     const emberMat = new THREE.PointsMaterial({
       map: createSoftDiscTexture('rgba(255,165,45,1.0)', 'rgba(255,40,0,0)'),
       color: new THREE.Color(2.4, 0.78, 0.16),
-      size: 0.62,
+      size: 0.65,
       transparent: true,
       opacity: 0.92,
       blending: THREE.AdditiveBlending,
@@ -1617,7 +1640,8 @@ export class CoastalEnvironment {
   setQualityPreset(preset) {
     const isMax = preset === 'ultra_max';
     const isLow = preset === 'lite';
-    const shadowSize = isMax ? 2048 : (preset === 'ultra' ? 1024 : 512);
+    // Crisp 1024 shadow map on mobile ULTRA MAX/ULTRA (4x faster fillrate than 2048/4096, silky 60 FPS!)
+    const shadowSize = (isMax || preset === 'ultra') ? 1024 : 512;
     if (this.sunLight && this.sunLight.shadow && this.sunLight.shadow.mapSize.x !== shadowSize) {
       this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
       if (this.sunLight.shadow.map) {
@@ -1625,20 +1649,20 @@ export class CoastalEnvironment {
         this.sunLight.shadow.map = null;
       }
     }
-    // Scale weather particle density cleanly by tier (ULTRA MAX uses full dense volume)
+    // Scale weather particle density cleanly by tier
     if (this.rainLines) {
       const maxVerts = this.rainLines.geometry.attributes.position.count;
-      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      const frac = isMax ? 1.0 : (isLow ? 0.40 : 0.75);
       this.rainLines.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
     }
     if (this.snowPoints) {
       const maxVerts = this.snowPoints.geometry.attributes.position.count;
-      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      const frac = isMax ? 1.0 : (isLow ? 0.40 : 0.75);
       this.snowPoints.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
     }
     if (this.emberPoints) {
       const maxVerts = this.emberPoints.geometry.attributes.position.count;
-      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      const frac = isMax ? 1.0 : (isLow ? 0.40 : 0.75);
       this.emberPoints.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
     }
   }
@@ -1648,6 +1672,7 @@ export class CoastalEnvironment {
     const isRain = mode === 'rain';
     const isSnow = mode === 'snow';
     const isVolcano = mode === 'volcano';
+    const c = this._c;
 
     if (mode === 'auto') {
       this.timeOfDay = (this.timeOfDay + dt * this.cycleSpeed) % 24;
@@ -1698,18 +1723,14 @@ export class CoastalEnvironment {
     this.skyUniforms.uDayFactor.value = this.dayFactor;
     this.skyUniforms.uSunsetFactor.value = this.sunsetFactor;
     this.skyUniforms.uNightFactor.value = this.nightFactor;
-    // Aurora ONLY in SNOW mode (NEVER in default NIGHT!)
     this.skyUniforms.uAuroraStrength.value = isSnow ? 1.0 : 0.0;
     this.skyUniforms.uRainFactor.value = isRain ? 1.0 : 0.0;
     this.skyUniforms.uSnowFactor.value = isSnow ? 1.0 : 0.0;
     this.skyUniforms.uVolcanoFactor.value = isVolcano ? 1.0 : 0.0;
     this.skyUniforms.uLightning.value = this.lightningFlash;
 
-    // 2. Cohesive Fog & Atmosphere Colors
-    const fogDay = new THREE.Color(0x90c4f0);
-    const fogSunset = new THREE.Color(0xdd8252);
-    const fogNight = new THREE.Color(0x030712);
-    let fogColor = blendRGB(new THREE.Color(), fogDay, this.dayFactor, fogSunset, this.sunsetFactor, fogNight, this.nightFactor);
+    // 2. Cohesive Fog & Atmosphere Colors (zero allocations!)
+    const fogColor = blendRGB(c.fogOut, c.fogDay, this.dayFactor, c.fogSunset, this.sunsetFactor, c.fogNight, this.nightFactor);
     let fogDensity = 0.00054 * this.dayFactor + 0.00080 * this.sunsetFactor + 0.00032 * this.nightFactor;
 
     if (isRain) {
@@ -1738,18 +1759,10 @@ export class CoastalEnvironment {
     this.oceanUniforms.uFogColor.value.copy(fogColor);
     this.oceanUniforms.uFogDensity.value = fogDensity;
 
-    blendRGB(
-      this.oceanUniforms.uSkyHorizon.value,
-      new THREE.Color(0x8ecaff), this.dayFactor,
-      new THREE.Color(0xf58442), this.sunsetFactor,
-      new THREE.Color(isSnow ? 0x162c42 : (isRain ? 0x101a28 : 0x040a18)), this.nightFactor
-    );
-    blendRGB(
-      this.oceanUniforms.uSkyZenith.value,
-      new THREE.Color(0x1656c6), this.dayFactor,
-      new THREE.Color(0x28275c), this.sunsetFactor,
-      new THREE.Color(isSnow ? 0x061022 : 0x01030a), this.nightFactor
-    );
+    c.skyHorizNight.setHex(isSnow ? 0x162c42 : (isRain ? 0x101a28 : 0x040a18));
+    c.skyZenNight.setHex(isSnow ? 0x061022 : 0x01030a);
+    blendRGB(this.oceanUniforms.uSkyHorizon.value, c.skyHorizDay, this.dayFactor, c.skyHorizSunset, this.sunsetFactor, c.skyHorizNight, this.nightFactor);
+    blendRGB(this.oceanUniforms.uSkyZenith.value, c.skyZenDay, this.dayFactor, c.skyZenSunset, this.sunsetFactor, c.skyZenNight, this.nightFactor);
 
     // 4. Directional & Hemisphere Lighting
     const activeDir = this.nightFactor > 0.65 ? this.moonDir : this.sunDir;
@@ -1776,26 +1789,11 @@ export class CoastalEnvironment {
       this.hemiLight.groundColor.setHex(0x101824);
       this.hemiLight.intensity = 0.65 + this.lightningFlash * 1.1;
     } else {
-      blendRGB(
-        this.sunLight.color,
-        new THREE.Color(0xfff5e2), this.dayFactor,
-        new THREE.Color(0xff9248), this.sunsetFactor,
-        new THREE.Color(0x88b4ff), this.nightFactor
-      );
+      blendRGB(this.sunLight.color, c.sunDay, this.dayFactor, c.sunSunset, this.sunsetFactor, c.sunNight, this.nightFactor);
       this.sunLight.intensity = 2.9 * this.dayFactor + 2.2 * this.sunsetFactor + 0.84 * this.nightFactor;
 
-      blendRGB(
-        this.hemiLight.color,
-        new THREE.Color(0x98ceff), this.dayFactor,
-        new THREE.Color(0xff9b6a), this.sunsetFactor,
-        new THREE.Color(0x263c60), this.nightFactor
-      );
-      blendRGB(
-        this.hemiLight.groundColor,
-        new THREE.Color(0x2a3340), this.dayFactor,
-        new THREE.Color(0x241c24), this.sunsetFactor,
-        new THREE.Color(0x101622), this.nightFactor
-      );
+      blendRGB(this.hemiLight.color, c.hemiDay, this.dayFactor, c.hemiSunset, this.sunsetFactor, c.hemiNight, this.nightFactor);
+      blendRGB(this.hemiLight.groundColor, c.gndDay, this.dayFactor, c.gndSunset, this.sunsetFactor, c.gndNight, this.nightFactor);
       this.hemiLight.intensity = 0.85 * this.dayFactor + 0.65 * this.sunsetFactor + 0.56 * this.nightFactor;
     }
 

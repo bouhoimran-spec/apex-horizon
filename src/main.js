@@ -23,13 +23,20 @@ class ApexHorizonGame {
     this.keys = new Set();
     this.touchInput = { left: false, right: false, gas: false, brake: false, nitro: false };
 
-    // Camera physics state
+    // Camera physics state & reusable scratch vectors (zero per-frame GC allocations)
     this.camPos = new THREE.Vector3(0, 12, 265);
     this.camLookAt = new THREE.Vector3(0, 8, 240);
     this.camShake = 0;
     this.camRoll = 0;
     this.camFov = 60;
     this.showcaseAngle = 0;
+    this._camV1 = new THREE.Vector3();
+    this._camV2 = new THREE.Vector3();
+    this._camV3 = new THREE.Vector3();
+    this._camSafePt = new THREE.Vector3();
+    this._sunV3 = new THREE.Vector3();
+    this._sunV2 = new THREE.Vector2();
+    this._sunParams = { sunScreen: this._sunV2, sunFlareVis: 0, godRayStrength: 0 };
 
     // Remote multiplayer cars rendered when NAPMultiplayerBridge connects peers
     this.remoteCars = new Map();
@@ -77,7 +84,7 @@ class ApexHorizonGame {
       }
     } catch {}
     this.needsPausedRender = true;
-    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 2.25));
+    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -270,6 +277,7 @@ class ApexHorizonGame {
       },
       onWallScrape: (_side, speed) => {
         this.camShake = Math.max(this.camShake, Math.min(0.42, speed * 0.004));
+        if (this.taxi) this.taxi.notifyScrape();
         if (Math.random() < 0.25) {
           this.audio.triggerImpact(0.28, true);
         }
@@ -329,12 +337,21 @@ class ApexHorizonGame {
     this.police.setModeActive(this.gameMode === 'chase');
 
     this.taxi = new TaxiModeManager(this.scene, this.track, {
-      onPickup: (destName, timer) => {
-        this.showToast(`PASSENGER ONBOARD • GO TO ${destName} (${Math.round(timer)}S)`, '#46ff98');
+      onDoorThud: (isBoarding) => {
+        this.audio.triggerTaxiDoor(isBoarding);
       },
-      onDropoff: (destName, earned, stuntBonus, combo) => {
-        const extra = stuntBonus > 10 ? ` +$${stuntBonus} STUNT` : '';
+      onTripStart: (destName, timerSec, estFare) => {
+        this.showToast(`DEST: ${destName} • ${timerSec}S • EST $${estFare}`, '#46ff98');
+      },
+      onDropoff: (destName, earned, onTimeBonus, smoothTip, combo) => {
+        const bonuses = [];
+        if (onTimeBonus > 0) bonuses.push(`+$${onTimeBonus} ON-TIME`);
+        if (smoothTip > 0) bonuses.push(`+$${smoothTip} SMOOTH TIP`);
+        const extra = bonuses.length > 0 ? ` • ${bonuses.join(' ')}` : '';
         this.showToast(`${destName} • +$${earned} (×${combo}${extra})`, '#ffdc82');
+      },
+      onSlowDownHint: (msg) => {
+        this.showToast(msg, '#ffcf68');
       },
       onFareExpired: () => {
         this.showToast('FARE TIME EXPIRED • NEXT PICKUP!', '#ff5c5c');
@@ -424,7 +441,7 @@ class ApexHorizonGame {
     } else if (this.gameMode === 'taxi' && this.taxi.active) {
       const tx = toX(this.taxi.targetPos.x);
       const ty = toY(this.taxi.targetPos.z);
-      const pinCol = this.taxi.phase === 'pickup' ? '#28ff84' : '#ffd246';
+      const pinCol = (this.taxi.phase === 'pickup' || this.taxi.phase === 'boarding') ? '#28ff84' : '#ffd246';
       ctx.strokeStyle = pinCol;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -511,24 +528,24 @@ class ApexHorizonGame {
   setGraphicsPreset(preset) {
     this.graphicsPreset = preset;
     const dpr = window.devicePixelRatio || 1;
-    const cap = this.isSoftwareRenderer ? 0.85 : 2.25;
+    const cap = this.isSoftwareRenderer ? 0.85 : 1.65;
     if (preset === 'lite') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 0.95, cap));
       this.renderer.shadowMap.enabled = false;
       this.envUpdateInterval = 6.0;
     } else if (preset === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.35, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.15, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
       this.envUpdateInterval = 2.8;
     } else if (preset === 'ultra') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.75, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
-      this.envUpdateInterval = 1.4;
+      this.envUpdateInterval = 1.6;
     } else {
-      // ULTRA MAX (default): sharpest pixel ratio (up to 2.25), 2048 shadows, strongest clearcoat sheen & crisp bloom
-      this.renderer.setPixelRatio(Math.min(dpr, 2.25, cap));
+      // ULTRA MAX (default): mobile-tuned 60 FPS cap (dpr <= 1.5), crisp 1024 shadows, half-res bloom & rich reflections
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
-      this.envUpdateInterval = 1.0;
+      this.envUpdateInterval = 1.2;
     }
     if (this.supercar && this.supercar.paintMaterial) {
       this.supercar.paintMaterial.envMapIntensity = preset === 'ultra_max' ? 1.75 : (preset === 'ultra' ? 1.45 : 1.25);
@@ -1071,9 +1088,9 @@ class ApexHorizonGame {
     const maxCamLat = Math.max(3.5, this.track.halfWidth - 1.65);
     if (Math.abs(samp.lateral) > maxCamLat) {
       const clampedLat = Math.sign(samp.lateral) * maxCamLat;
-      const safePt = samp.frame.pos.clone().addScaledVector(samp.frame.right, clampedLat);
-      posVec.x = safePt.x;
-      posVec.z = safePt.z;
+      this._camSafePt.copy(samp.frame.pos).addScaledVector(samp.frame.right, clampedLat);
+      posVec.x = this._camSafePt.x;
+      posVec.z = this._camSafePt.z;
     }
     return posVec;
   }
@@ -1083,15 +1100,16 @@ class ApexHorizonGame {
     const isPortrait = this.camera.aspect < 1.0;
     const speedRatio = Math.min(1, p.speedKmh / 360);
     const backDist = 5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0);
-    const trackTan = this.track.curve.getTangentAt(p.trackU).normalize();
+    const trackTan = this.track.curve.getTangentAt(p.trackU, this._camV3).normalize();
     const slopePitchLift = Math.max(0, -trackTan.y * 2.4);
     const height = 2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2 + slopePitchLift;
     const lookY = (isPortrait ? 0.72 : 1.05) + trackTan.y * 3.8;
-    const back = new THREE.Vector3(0, height, backDist).applyQuaternion(p.worldQuat);
-    this.camPos.copy(p.pos).add(back);
+    this._camV1.set(0, height, backDist).applyQuaternion(p.worldQuat);
+    this.camPos.copy(p.pos).add(this._camV1);
     this._clampCameraInsideGuardrails(this.camPos);
     this.camPos.y = Math.max(this.camPos.y, this._getCameraMinRoadY(backDist, 0));
-    this.camLookAt.copy(p.pos).add(new THREE.Vector3(0, lookY, -7.5).applyQuaternion(p.worldQuat));
+    this._camV2.set(0, lookY, -7.5).applyQuaternion(p.worldQuat);
+    this.camLookAt.copy(p.pos).add(this._camV2);
     if (this.started) {
       this.camFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (p.nitroActive ? 6 : 0);
       this.camera.fov = this.camFov;
@@ -1121,23 +1139,23 @@ class ApexHorizonGame {
       const p = this.physics;
       const mode = this._debugCamOverride;
       if (mode === 'closeup') {
-        const off = new THREE.Vector3(3.1, 1.32, -4.1).applyQuaternion(p.worldQuat);
-        this.camera.position.copy(p.pos).add(off);
+        this._camV1.set(3.1, 1.32, -4.1).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(p.pos).add(this._camV1);
         this.camera.lookAt(p.pos.x, p.pos.y + 0.62, p.pos.z);
         return;
       }
       if (mode === 'police' && this.police.units[0]?.active) {
         const copPos = this.police.units[0].pos;
-        const off = new THREE.Vector3(-4.6, 1.55, -5.2).applyQuaternion(p.worldQuat);
-        this.camera.position.copy(copPos).add(off);
+        this._camV1.set(-4.6, 1.55, -5.2).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(copPos).add(this._camV1);
         this.camera.lookAt(copPos.x + 0.4, copPos.y + 0.72, copPos.z + 0.2);
         return;
       }
       if (mode === 'puddle') {
-        const off = new THREE.Vector3(1.8, 1.15, 5.8).applyQuaternion(p.worldQuat);
-        this.camera.position.copy(p.pos).add(off);
-        const look = new THREE.Vector3(0.4, 0.35, -3.5).applyQuaternion(p.worldQuat).add(p.pos);
-        this.camera.lookAt(look);
+        this._camV1.set(1.8, 1.15, 5.8).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(p.pos).add(this._camV1);
+        this._camV2.set(0.4, 0.35, -3.5).applyQuaternion(p.worldQuat).add(p.pos);
+        this.camera.lookAt(this._camV2);
         return;
       }
       if (mode === 'sky') {
@@ -1169,7 +1187,7 @@ class ApexHorizonGame {
     const p = this.physics;
     const isPortrait = this.camera.aspect < 1.0;
     const speedRatio = Math.min(1, p.speedKmh / 360);
-    const trackTan = this.track.curve.getTangentAt(p.trackU).normalize();
+    const trackTan = this.track.curve.getTangentAt(p.trackU, this._camV3).normalize();
 
     // Dynamic FOV boost: 60 deg at rest -> 70 deg top speed -> 76 deg under N2O surge!
     const targetFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (p.nitroActive ? 6 : 0);
@@ -1181,51 +1199,51 @@ class ApexHorizonGame {
 
     if (this.cameraMode === 'hood') {
       // Centered neatly over the middle of the sculpted supercar hood!
-      const hoodPos = new THREE.Vector3(0, 1.12, -0.58).applyQuaternion(p.worldQuat).add(p.pos);
-      const ahead = new THREE.Vector3(0, 0.94 + trackTan.y * 4.0, -24).applyQuaternion(p.worldQuat).add(p.pos);
-      this.camPos.copy(hoodPos);
-      this.camLookAt.copy(ahead);
+      this._camV1.set(0, 1.12, -0.58).applyQuaternion(p.worldQuat).add(p.pos);
+      this._camV2.set(0, 0.94 + trackTan.y * 4.0, -24).applyQuaternion(p.worldQuat).add(p.pos);
+      this.camPos.copy(this._camV1);
+      this.camLookAt.copy(this._camV2);
     } else if (this.cameraMode === 'cinematic') {
       const sway = Math.sin(this.elapsed * 0.55) * 2.6;
       const backDist = 5.4 + (isPortrait ? 1.2 : 0) + speedRatio * 1.35;
-      const desiredOffset = new THREE.Vector3(
+      this._camV1.set(
         sway,
         1.75 + (isPortrait ? 0.35 : 0) + Math.max(0, -trackTan.y * 2.4) + Math.cos(this.elapsed * 0.4) * 0.45,
         backDist
-      ).applyQuaternion(p.worldQuat);
-      const desiredPos = p.pos.clone().add(desiredOffset);
-      this._clampCameraInsideGuardrails(desiredPos);
+      ).applyQuaternion(p.worldQuat).add(p.pos);
+      this._clampCameraInsideGuardrails(this._camV1);
       minRoadY = this._getCameraMinRoadY(backDist, sway);
-      desiredPos.y = Math.max(desiredPos.y, minRoadY);
-      this.camPos.lerp(desiredPos, Math.min(1, dt * 5.2));
+      this._camV1.y = Math.max(this._camV1.y, minRoadY);
+      this.camPos.lerp(this._camV1, Math.min(1, dt * 5.2));
       this._clampCameraInsideGuardrails(this.camPos);
       this.camPos.y = Math.max(this.camPos.y, minRoadY);
-      const desiredLook = p.pos.clone().add(new THREE.Vector3(0, (isPortrait ? 0.72 : 0.9) + trackTan.y * 3.5, -4.5).applyQuaternion(p.worldQuat));
-      this.camLookAt.lerp(desiredLook, Math.min(1, dt * 9.0));
+      this._camV2.set(0, (isPortrait ? 0.72 : 0.9) + trackTan.y * 3.5, -4.5).applyQuaternion(p.worldQuat).add(p.pos);
+      this.camLookAt.lerp(this._camV2, Math.min(1, dt * 9.0));
     } else {
       // Dynamic Chase Camera aligned smoothly to track vertical spline tangent + strictly clear of guardrails!
-      const driftSwing = THREE.MathUtils.clamp(-p.lateralSpeed * 0.08, -1.4, 1.4);
-      const backDist = 5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0);
+      const isDoorSeq = this.taxi && this.taxi.isDoorSequenceActive();
+      const driftSwing = isDoorSeq ? 1.85 : THREE.MathUtils.clamp(-p.lateralSpeed * 0.08, -1.4, 1.4);
+      const backDist = isDoorSeq
+        ? 4.65
+        : (5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0));
       const slopePitchLift = Math.max(0, -trackTan.y * 2.4);
-      const height = 2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2 + slopePitchLift;
-      const localOffset = new THREE.Vector3(driftSwing, height, backDist);
-      const worldOffset = localOffset.applyQuaternion(p.worldQuat);
-      const desiredPos = p.pos.clone().add(worldOffset);
-      this._clampCameraInsideGuardrails(desiredPos);
+      const height = (isDoorSeq ? 1.75 : (2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2)) + slopePitchLift;
+      this._camV1.set(driftSwing, height, backDist).applyQuaternion(p.worldQuat).add(p.pos);
+      this._clampCameraInsideGuardrails(this._camV1);
 
       // Strict minimum clearance clamp above BOTH car road height and camera-position road height!
       minRoadY = this._getCameraMinRoadY(backDist, driftSwing);
-      desiredPos.y = Math.max(desiredPos.y, minRoadY);
+      this._camV1.y = Math.max(this._camV1.y, minRoadY);
 
-      const posStiff = Math.min(1, dt * (7.5 + speedRatio * 3.5));
-      this.camPos.lerp(desiredPos, posStiff);
+      const posStiff = Math.min(1, dt * (isDoorSeq ? 6.0 : (7.5 + speedRatio * 3.5)));
+      this.camPos.lerp(this._camV1, posStiff);
       this._clampCameraInsideGuardrails(this.camPos);
       this.camPos.y = Math.max(this.camPos.y, minRoadY);
 
       const lookY = (isPortrait ? 0.72 : 1.05) + trackTan.y * 3.8;
-      const lookOffset = new THREE.Vector3(driftSwing * 0.25, lookY, -7.5).applyQuaternion(p.worldQuat);
-      const desiredLook = p.pos.clone().add(lookOffset);
-      this.camLookAt.lerp(desiredLook, Math.min(1, dt * 13.0));
+      this._camV2.set(isDoorSeq ? 0.75 : driftSwing * 0.25, isDoorSeq ? 0.85 : lookY, isDoorSeq ? -0.4 : -7.5)
+        .applyQuaternion(p.worldQuat).add(p.pos);
+      this.camLookAt.lerp(this._camV2, Math.min(1, dt * 13.0));
     }
 
     // Apply impact shake + subtle high-speed micro camera rumble (>190 km/h & N2O)
@@ -1310,18 +1328,32 @@ class ApexHorizonGame {
     } else if (isTaxi && this.taxi) {
       const destEl = document.getElementById('hud-taxi-dest');
       const metaEl = document.getElementById('hud-taxi-meta');
+      const ph = this.taxi.phase;
       if (destEl) {
-        if (this.taxi.phase === 'pickup') {
+        if (ph === 'pickup') {
           destEl.style.color = '#46ff98';
           destEl.textContent = `PICKUP • ${this.taxi.distanceM}M`;
-        } else {
+        } else if (ph === 'boarding') {
+          destEl.style.color = '#46ff98';
+          destEl.textContent = 'BOARDING PASSENGER...';
+        } else if (ph === 'exiting') {
           destEl.style.color = '#ffdc82';
-          destEl.textContent = `${this.taxi.targetLandmark.name} • ${this.taxi.distanceM}M`;
+          destEl.textContent = `ARRIVED • ${this.taxi.targetLandmark.name}`;
+        } else {
+          destEl.style.color = this.taxi.timer < 8 ? '#ff5c5c' : '#ffdc82';
+          destEl.textContent = `DEST: ${this.taxi.targetLandmark.name} • ${this.taxi.distanceM}M`;
         }
       }
       if (metaEl) {
-        const tStr = this.taxi.phase === 'dropoff' ? `${this.taxi.timer.toFixed(1)}S` : 'READY';
-        metaEl.textContent = `$${this.taxi.cash} • ${tStr} • ×${this.taxi.combo}`;
+        if (ph === 'dropoff') {
+          metaEl.textContent = `METER $${Math.round(this.taxi.liveMeter)} • ${this.taxi.timer.toFixed(1)}S • $${this.taxi.cash} • ×${this.taxi.combo}`;
+        } else if (ph === 'boarding') {
+          metaEl.textContent = `DOOR OPEN • BANK $${this.taxi.cash}`;
+        } else if (ph === 'exiting') {
+          metaEl.textContent = `EXITING... • BANK $${this.taxi.cash}`;
+        } else {
+          metaEl.textContent = `BANK $${this.taxi.cash} • STOP IN RING • ×${this.taxi.combo}`;
+        }
       }
     }
 
@@ -1337,8 +1369,8 @@ class ApexHorizonGame {
   }
 
   _computeSunScreenParams() {
-    const sunWorld = this.camera.position.clone().addScaledVector(this.env.sunDir, 1500);
-    const proj = sunWorld.project(this.camera);
+    this._sunV3.copy(this.camera.position).addScaledVector(this.env.sunDir, 1500);
+    const proj = this._sunV3.project(this.camera);
     const inFront = proj.z < 1.0 && this.env.sunDir.y > 0.0;
     const sx = proj.x * 0.5 + 0.5;
     const sy = proj.y * 0.5 + 0.5;
@@ -1348,11 +1380,10 @@ class ApexHorizonGame {
       : 0;
     const sunVis = (this.env.dayFactor * 0.65 + this.env.sunsetFactor * 1.25) * edgeFade * (this.physics.inTunnel ? 0 : 1);
     const godRayStrength = (this.env.dayFactor * 0.38 + this.env.sunsetFactor * 0.64) * edgeFade * (this.physics.inTunnel ? 0 : 1);
-    return {
-      sunScreen: new THREE.Vector2(sx, sy),
-      sunFlareVis: THREE.MathUtils.clamp(sunVis, 0, 1),
-      godRayStrength: THREE.MathUtils.clamp(godRayStrength, 0, 0.75),
-    };
+    this._sunV2.set(sx, sy);
+    this._sunParams.sunFlareVis = THREE.MathUtils.clamp(sunVis, 0, 1);
+    this._sunParams.godRayStrength = THREE.MathUtils.clamp(godRayStrength, 0, 0.75);
+    return this._sunParams;
   }
 
   _loop(now) {
@@ -1363,7 +1394,9 @@ class ApexHorizonGame {
 
     if (!this.paused) {
       this.elapsed += dt;
-      const input = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
+      const rawInput = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
+      const inTaxiDoorSeq = Boolean(this.taxi && this.taxi.isDoorSequenceActive());
+      const input = inTaxiDoorSeq ? { steer: 0, gas: false, brake: false, nitro: false } : rawInput;
       const darkness = Math.min(1, this.env.nightFactor + this.env.sunsetFactor * 0.5);
 
       if (this.started && this._debugFreezeFramesLeft === 0) {
@@ -1401,6 +1434,9 @@ class ApexHorizonGame {
           entry.car.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 12));
         }
       }
+
+      // Sync hinged passenger door for TAXI boarding / drop-off animation
+      this.supercar.setPassengerDoorOpen(this.taxi && this.taxi.active ? this.taxi.doorOpen : 0);
 
       // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, nitro flames)
       this.supercar.updateVisuals(dt, {

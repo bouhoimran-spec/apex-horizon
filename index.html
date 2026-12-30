@@ -1588,6 +1588,58 @@ class RacingAudioEngine {
     }
   }
 
+  triggerTaxiDoor(isBoarding = true) {
+    if (!this.started || !this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Damped solid luxury car door thud (96 Hz -> 34 Hz)
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(96, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(34, now + 0.12);
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(0.32, now + 0.008);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    thudOsc.connect(thudGain).connect(this.dryBus);
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.17);
+
+    // 2. Crisp mechanical latch click
+    if (this.noiseBuffer) {
+      const clickSrc = ctx.createBufferSource();
+      clickSrc.buffer = this.noiseBuffer;
+      const clickBp = ctx.createBiquadFilter();
+      clickBp.type = 'bandpass';
+      clickBp.frequency.setValueAtTime(1900, now);
+      clickBp.Q.value = 3.2;
+      const clickGain = ctx.createGain();
+      clickGain.gain.setValueAtTime(0.001, now);
+      clickGain.gain.linearRampToValueAtTime(0.11, now + 0.005);
+      clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      clickSrc.connect(clickBp).connect(clickGain).connect(this.dryBus);
+      clickSrc.start(now);
+      clickSrc.stop(now + 0.055);
+    }
+
+    // 3. Subtle luxury chime (2-note boarding chime or 3-note warm fare payout chime)
+    const notes = isBoarding ? [587.33, 880.0] : [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const t0 = now + 0.09 + idx * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.075, t0 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+      osc.connect(g).connect(this.dryBus);
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    });
+  }
+
   update(dt, state) {
     if (!this.started || !this.ctx) return;
     const now = this.ctx.currentTime;
@@ -3864,7 +3916,7 @@ class MirrorPuddleSystem {
     this.puddleMesh.visible = true;
     if (this.reflector) this.reflector.visible = true;
 
-    const targetSize = isSoftware ? 256 : ((preset === 'ultra' || preset === 'ultra_max') ? 512 : 384);
+    const targetSize = isSoftware ? 256 : ((preset === 'ultra' || preset === 'ultra_max') ? 384 : 256);
     if (targetSize !== this.texSize) {
       this.texSize = targetSize;
       this._buildReflector(targetSize);
@@ -5379,14 +5431,37 @@ class CoastalEnvironment {
   }
 
   _buildWeatherParticles() {
-    // 1. RAIN: 1,400 angled 3D raindrop streaks lit by headlights
-    const rainCount = 1400;
+    // Pre-allocated scratch colors for zero-GC-churn 60 FPS updates
+    this._c = {
+      fogDay: new THREE.Color(0x90c4f0),
+      fogSunset: new THREE.Color(0xdd8252),
+      fogNight: new THREE.Color(0x030712),
+      fogOut: new THREE.Color(),
+      skyHorizDay: new THREE.Color(0x8ecaff),
+      skyHorizSunset: new THREE.Color(0xf58442),
+      skyHorizNight: new THREE.Color(0x040a18),
+      skyZenDay: new THREE.Color(0x1656c6),
+      skyZenSunset: new THREE.Color(0x28275c),
+      skyZenNight: new THREE.Color(0x01030a),
+      sunDay: new THREE.Color(0xfff5e2),
+      sunSunset: new THREE.Color(0xff9248),
+      sunNight: new THREE.Color(0x88b4ff),
+      hemiDay: new THREE.Color(0x98ceff),
+      hemiSunset: new THREE.Color(0xff9b6a),
+      hemiNight: new THREE.Color(0x263c60),
+      gndDay: new THREE.Color(0x2a3340),
+      gndSunset: new THREE.Color(0x241c24),
+      gndNight: new THREE.Color(0x101622),
+    };
+
+    // 1. RAIN: 720 angled 3D raindrop streaks (lush mobile-friendly density)
+    const rainCount = 720;
     const rainPos = new Float32Array(rainCount * 6);
     this.rainSeeds = new Float32Array(rainCount * 3);
     for (let i = 0; i < rainCount; i++) {
-      const rx = (Math.random() - 0.5) * 85;
-      const ry = Math.random() * 38;
-      const rz = (Math.random() - 0.5) * 85;
+      const rx = (Math.random() - 0.5) * 78;
+      const ry = Math.random() * 34;
+      const rz = (Math.random() - 0.5) * 78;
       this.rainSeeds[i * 3] = rx;
       this.rainSeeds[i * 3 + 1] = ry;
       this.rainSeeds[i * 3 + 2] = rz;
@@ -5410,14 +5485,14 @@ class CoastalEnvironment {
     this.rainLines.visible = false;
     this.scene.add(this.rainLines);
 
-    // 2. SNOW: 1,500 swirling 3D snowflakes
-    const snowCount = 1500;
+    // 2. SNOW: 760 swirling 3D snowflakes
+    const snowCount = 760;
     const snowPos = new Float32Array(snowCount * 3);
     this.snowSeeds = new Float32Array(snowCount * 3);
     for (let i = 0; i < snowCount; i++) {
-      const sx = (Math.random() - 0.5) * 90;
-      const sy = Math.random() * 38;
-      const sz = (Math.random() - 0.5) * 90;
+      const sx = (Math.random() - 0.5) * 82;
+      const sy = Math.random() * 34;
+      const sz = (Math.random() - 0.5) * 82;
       this.snowSeeds[i * 3] = sx;
       this.snowSeeds[i * 3 + 1] = sy;
       this.snowSeeds[i * 3 + 2] = sz;
@@ -5429,7 +5504,7 @@ class CoastalEnvironment {
     snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
     const snowMat = new THREE.PointsMaterial({
       map: createSoftDiscTexture('rgba(240,248,255,0.95)', 'rgba(220,238,255,0)'),
-      size: 0.52,
+      size: 0.56,
       transparent: true,
       opacity: 0.85,
       depthWrite: false,
@@ -5439,14 +5514,14 @@ class CoastalEnvironment {
     this.snowPoints.visible = false;
     this.scene.add(this.snowPoints);
 
-    // 3. VOLCANO: 900 glowing falling/drifting embers & fiery ash
-    const emberCount = 900;
+    // 3. VOLCANO: 480 glowing falling/drifting embers & fiery ash
+    const emberCount = 480;
     const emberPos = new Float32Array(emberCount * 3);
     this.emberSeeds = new Float32Array(emberCount * 3);
     for (let i = 0; i < emberCount; i++) {
-      const ex = (Math.random() - 0.5) * 95;
-      const ey = Math.random() * 36;
-      const ez = (Math.random() - 0.5) * 95;
+      const ex = (Math.random() - 0.5) * 88;
+      const ey = Math.random() * 34;
+      const ez = (Math.random() - 0.5) * 88;
       this.emberSeeds[i * 3] = ex;
       this.emberSeeds[i * 3 + 1] = ey;
       this.emberSeeds[i * 3 + 2] = ez;
@@ -5459,7 +5534,7 @@ class CoastalEnvironment {
     const emberMat = new THREE.PointsMaterial({
       map: createSoftDiscTexture('rgba(255,165,45,1.0)', 'rgba(255,40,0,0)'),
       color: new THREE.Color(2.4, 0.78, 0.16),
-      size: 0.62,
+      size: 0.65,
       transparent: true,
       opacity: 0.92,
       blending: THREE.AdditiveBlending,
@@ -5515,7 +5590,8 @@ class CoastalEnvironment {
   setQualityPreset(preset) {
     const isMax = preset === 'ultra_max';
     const isLow = preset === 'lite';
-    const shadowSize = isMax ? 2048 : (preset === 'ultra' ? 1024 : 512);
+    // Crisp 1024 shadow map on mobile ULTRA MAX/ULTRA (4x faster fillrate than 2048/4096, silky 60 FPS!)
+    const shadowSize = (isMax || preset === 'ultra') ? 1024 : 512;
     if (this.sunLight && this.sunLight.shadow && this.sunLight.shadow.mapSize.x !== shadowSize) {
       this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
       if (this.sunLight.shadow.map) {
@@ -5523,20 +5599,20 @@ class CoastalEnvironment {
         this.sunLight.shadow.map = null;
       }
     }
-    // Scale weather particle density cleanly by tier (ULTRA MAX uses full dense volume)
+    // Scale weather particle density cleanly by tier
     if (this.rainLines) {
       const maxVerts = this.rainLines.geometry.attributes.position.count;
-      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      const frac = isMax ? 1.0 : (isLow ? 0.40 : 0.75);
       this.rainLines.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
     }
     if (this.snowPoints) {
       const maxVerts = this.snowPoints.geometry.attributes.position.count;
-      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      const frac = isMax ? 1.0 : (isLow ? 0.40 : 0.75);
       this.snowPoints.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
     }
     if (this.emberPoints) {
       const maxVerts = this.emberPoints.geometry.attributes.position.count;
-      const frac = isMax ? 1.0 : (isLow ? 0.35 : 0.72);
+      const frac = isMax ? 1.0 : (isLow ? 0.40 : 0.75);
       this.emberPoints.geometry.setDrawRange(0, Math.floor(maxVerts * frac));
     }
   }
@@ -5546,6 +5622,7 @@ class CoastalEnvironment {
     const isRain = mode === 'rain';
     const isSnow = mode === 'snow';
     const isVolcano = mode === 'volcano';
+    const c = this._c;
 
     if (mode === 'auto') {
       this.timeOfDay = (this.timeOfDay + dt * this.cycleSpeed) % 24;
@@ -5596,18 +5673,14 @@ class CoastalEnvironment {
     this.skyUniforms.uDayFactor.value = this.dayFactor;
     this.skyUniforms.uSunsetFactor.value = this.sunsetFactor;
     this.skyUniforms.uNightFactor.value = this.nightFactor;
-    // Aurora ONLY in SNOW mode (NEVER in default NIGHT!)
     this.skyUniforms.uAuroraStrength.value = isSnow ? 1.0 : 0.0;
     this.skyUniforms.uRainFactor.value = isRain ? 1.0 : 0.0;
     this.skyUniforms.uSnowFactor.value = isSnow ? 1.0 : 0.0;
     this.skyUniforms.uVolcanoFactor.value = isVolcano ? 1.0 : 0.0;
     this.skyUniforms.uLightning.value = this.lightningFlash;
 
-    // 2. Cohesive Fog & Atmosphere Colors
-    const fogDay = new THREE.Color(0x90c4f0);
-    const fogSunset = new THREE.Color(0xdd8252);
-    const fogNight = new THREE.Color(0x030712);
-    let fogColor = blendRGB(new THREE.Color(), fogDay, this.dayFactor, fogSunset, this.sunsetFactor, fogNight, this.nightFactor);
+    // 2. Cohesive Fog & Atmosphere Colors (zero allocations!)
+    const fogColor = blendRGB(c.fogOut, c.fogDay, this.dayFactor, c.fogSunset, this.sunsetFactor, c.fogNight, this.nightFactor);
     let fogDensity = 0.00054 * this.dayFactor + 0.00080 * this.sunsetFactor + 0.00032 * this.nightFactor;
 
     if (isRain) {
@@ -5636,18 +5709,10 @@ class CoastalEnvironment {
     this.oceanUniforms.uFogColor.value.copy(fogColor);
     this.oceanUniforms.uFogDensity.value = fogDensity;
 
-    blendRGB(
-      this.oceanUniforms.uSkyHorizon.value,
-      new THREE.Color(0x8ecaff), this.dayFactor,
-      new THREE.Color(0xf58442), this.sunsetFactor,
-      new THREE.Color(isSnow ? 0x162c42 : (isRain ? 0x101a28 : 0x040a18)), this.nightFactor
-    );
-    blendRGB(
-      this.oceanUniforms.uSkyZenith.value,
-      new THREE.Color(0x1656c6), this.dayFactor,
-      new THREE.Color(0x28275c), this.sunsetFactor,
-      new THREE.Color(isSnow ? 0x061022 : 0x01030a), this.nightFactor
-    );
+    c.skyHorizNight.setHex(isSnow ? 0x162c42 : (isRain ? 0x101a28 : 0x040a18));
+    c.skyZenNight.setHex(isSnow ? 0x061022 : 0x01030a);
+    blendRGB(this.oceanUniforms.uSkyHorizon.value, c.skyHorizDay, this.dayFactor, c.skyHorizSunset, this.sunsetFactor, c.skyHorizNight, this.nightFactor);
+    blendRGB(this.oceanUniforms.uSkyZenith.value, c.skyZenDay, this.dayFactor, c.skyZenSunset, this.sunsetFactor, c.skyZenNight, this.nightFactor);
 
     // 4. Directional & Hemisphere Lighting
     const activeDir = this.nightFactor > 0.65 ? this.moonDir : this.sunDir;
@@ -5674,26 +5739,11 @@ class CoastalEnvironment {
       this.hemiLight.groundColor.setHex(0x101824);
       this.hemiLight.intensity = 0.65 + this.lightningFlash * 1.1;
     } else {
-      blendRGB(
-        this.sunLight.color,
-        new THREE.Color(0xfff5e2), this.dayFactor,
-        new THREE.Color(0xff9248), this.sunsetFactor,
-        new THREE.Color(0x88b4ff), this.nightFactor
-      );
+      blendRGB(this.sunLight.color, c.sunDay, this.dayFactor, c.sunSunset, this.sunsetFactor, c.sunNight, this.nightFactor);
       this.sunLight.intensity = 2.9 * this.dayFactor + 2.2 * this.sunsetFactor + 0.84 * this.nightFactor;
 
-      blendRGB(
-        this.hemiLight.color,
-        new THREE.Color(0x98ceff), this.dayFactor,
-        new THREE.Color(0xff9b6a), this.sunsetFactor,
-        new THREE.Color(0x263c60), this.nightFactor
-      );
-      blendRGB(
-        this.hemiLight.groundColor,
-        new THREE.Color(0x2a3340), this.dayFactor,
-        new THREE.Color(0x241c24), this.sunsetFactor,
-        new THREE.Color(0x101622), this.nightFactor
-      );
+      blendRGB(this.hemiLight.color, c.hemiDay, this.dayFactor, c.hemiSunset, this.sunsetFactor, c.hemiNight, this.nightFactor);
+      blendRGB(this.hemiLight.groundColor, c.gndDay, this.dayFactor, c.gndSunset, this.sunsetFactor, c.gndNight, this.nightFactor);
       this.hemiLight.intensity = 0.85 * this.dayFactor + 0.65 * this.sunsetFactor + 0.56 * this.nightFactor;
     }
 
@@ -6347,6 +6397,53 @@ class HyperSupercar {
     hoodVent.position.set(0, 0.65, -1.42);
     hoodVent.rotation.x = 0.18;
     this.chassis.add(hoodVent);
+
+    // Hinged passenger-side (+X) dihedral supercar door (shown smoothly during TAXI boarding & drop-off)
+    this.passengerDoorPivot = null;
+    this.doorRecessMesh = null;
+    if (!this.isAI) {
+      // Dark cabin entry recess revealed only while door swings open
+      this.doorRecessMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.48, 1.08), darkRecessMat);
+      this.doorRecessMesh.position.set(0.84, 0.56, -0.10);
+      this.doorRecessMesh.visible = false;
+      this.chassis.add(this.doorRecessMesh);
+
+      const pivot = new THREE.Group();
+      pivot.position.set(0.91, 0.56, -0.68);
+
+      // Sculpted painted outer door blade
+      const doorOuter = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.42, 1.16), this.paintMaterial);
+      doorOuter.position.set(0.01, -0.02, 0.58);
+      doorOuter.castShadow = true;
+      pivot.add(doorOuter);
+
+      // Lower carbon-fiber aero sill trim
+      const doorSill = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.08, 1.14), this.carbonMaterial);
+      doorSill.position.set(0.015, -0.22, 0.58);
+      pivot.add(doorSill);
+
+      // Interior dark leather door card + subtle gold ambient accent strip
+      const doorInner = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.36, 1.04), darkRecessMat);
+      doorInner.position.set(-0.035, -0.01, 0.56);
+      pivot.add(doorInner);
+
+      const doorAccent = new THREE.Mesh(
+        new THREE.BoxGeometry(0.015, 0.025, 0.78),
+        new THREE.MeshStandardMaterial({ color: 0xffd26a, emissive: 0xffb838, emissiveIntensity: 1.4 })
+      );
+      doorAccent.position.set(-0.056, 0.06, 0.56);
+      pivot.add(doorAccent);
+
+      // Frameless tinted side window glass
+      const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.30, 0.88), this.glassMaterial);
+      doorGlass.position.set(-0.08, 0.29, 0.52);
+      doorGlass.rotation.z = 0.44;
+      pivot.add(doorGlass);
+
+      pivot.visible = false;
+      this.chassis.add(pivot);
+      this.passengerDoorPivot = pivot;
+    }
   }
 
   _buildCockpitAndInterior() {
@@ -6644,6 +6741,21 @@ class HyperSupercar {
 
   triggerBackfire(strength = 1.0) {
     this.backfireTimer = Math.max(this.backfireTimer, 0.11 * strength);
+  }
+
+  setPassengerDoorOpen(openFrac = 0) {
+    if (!this.passengerDoorPivot) return;
+    const clamped = THREE.MathUtils.clamp(openFrac, 0, 1);
+    const ease = clamped * clamped * (3 - 2 * clamped);
+    const isVisible = ease > 0.004;
+    this.passengerDoorPivot.visible = isVisible;
+    if (this.doorRecessMesh) this.doorRecessMesh.visible = isVisible;
+    if (isVisible) {
+      // Smooth dihedral butterfly swing outward (+X) and upward (+Y)
+      this.passengerDoorPivot.rotation.y = ease * 0.96;
+      this.passengerDoorPivot.rotation.z = ease * 0.42;
+      this.passengerDoorPivot.rotation.x = -ease * 0.14;
+    }
   }
 
   updateVisuals(dt, state) {
@@ -7209,12 +7321,21 @@ class VehiclePhysics {
     this.wasOnRamp = false;
     this.lastRampSlope = 0;
 
-    // Scratch vectors for 4-wheel slope sampling (zero per-frame GC churn)
+    // Scratch vectors & matrices (zero per-frame GC churn)
     this._wFL = new THREE.Vector3();
     this._wFR = new THREE.Vector3();
     this._wRL = new THREE.Vector3();
     this._wRR = new THREE.Vector3();
     this._prevPos = new THREE.Vector3();
+    this._wallPos = new THREE.Vector3();
+    this._flatFwd = new THREE.Vector3();
+    this._roadUp = new THREE.Vector3();
+    this._worldUp = new THREE.Vector3(0, 1, 0);
+    this._fwd = new THREE.Vector3();
+    this._right = new THREE.Vector3();
+    this._negFwd = new THREE.Vector3();
+    this._rotMat = new THREE.Matrix4();
+    this._targetQuat = new THREE.Quaternion();
 
     this.resetToStart();
   }
@@ -7466,9 +7587,9 @@ class VehiclePhysics {
     if (Math.abs(nextSample.lateral) > safeMaxLat) {
       const side = Math.sign(nextSample.lateral);
       const clampedLat = side * safeMaxLat;
-      const wallPos = nextSample.frame.pos.clone().addScaledVector(nextSample.frame.right, clampedLat);
-      this.pos.x = wallPos.x;
-      this.pos.z = wallPos.z;
+      this._wallPos.copy(nextSample.frame.pos).addScaledVector(nextSample.frame.right, clampedLat);
+      this.pos.x = this._wallPos.x;
+      this.pos.z = this._wallPos.z;
 
       // Align heading smoothly along the guardrail tangent so car stays stable and pointed forward
       const trackHeading = Math.atan2(-nextSample.frame.tangent.x, -nextSample.frame.tangent.z);
@@ -7590,33 +7711,32 @@ class VehiclePhysics {
   }
 
   _syncTransform(sample, snap = false) {
-    let targetQuat;
-
     const sinH = Math.sin(this.heading);
     const cosH = Math.cos(this.heading);
-    const flatFwd = new THREE.Vector3(-sinH, 0, -cosH).normalize();
+    const flatFwd = this._flatFwd.set(-sinH, 0, -cosH).normalize();
 
     if (this.grounded) {
       // Align car smoothly to the unified road surface normal (gentle slope pitch/bank, zero wild wheel-edge tilting!)
-      const roadUp = sample.frame.up.clone().normalize();
+      const roadUp = this._roadUp.copy(sample.frame.up).normalize();
       if (roadUp.y < 0.93) {
-        roadUp.lerp(new THREE.Vector3(0, 1, 0), 0.5).normalize();
+        roadUp.lerp(this._worldUp, 0.5).normalize();
       }
-      const forward = flatFwd.clone().addScaledVector(roadUp, -flatFwd.dot(roadUp)).normalize();
-      const right = new THREE.Vector3().crossVectors(forward, roadUp).normalize();
-      const rotMat = new THREE.Matrix4().makeBasis(right, roadUp, forward.clone().negate());
-      targetQuat = new THREE.Quaternion().setFromRotationMatrix(rotMat);
+      const forward = this._fwd.copy(flatFwd).addScaledVector(roadUp, -flatFwd.dot(roadUp)).normalize();
+      const right = this._right.crossVectors(forward, roadUp).normalize();
+      this._negFwd.copy(forward).negate();
+      this._rotMat.makeBasis(right, roadUp, this._negFwd);
+      this._targetQuat.setFromRotationMatrix(this._rotMat);
     } else {
-      const up = new THREE.Vector3(0, 1, 0);
-      const right = new THREE.Vector3().crossVectors(flatFwd, up).normalize();
-      const rotMat = new THREE.Matrix4().makeBasis(right, up, flatFwd.clone().negate());
-      targetQuat = new THREE.Quaternion().setFromRotationMatrix(rotMat);
+      const right = this._right.crossVectors(flatFwd, this._worldUp).normalize();
+      this._negFwd.copy(flatFwd).negate();
+      this._rotMat.makeBasis(right, this._worldUp, this._negFwd);
+      this._targetQuat.setFromRotationMatrix(this._rotMat);
     }
 
     if (snap) {
-      this.worldQuat.copy(targetQuat);
+      this.worldQuat.copy(this._targetQuat);
     } else {
-      this.worldQuat.slerp(targetQuat, this.grounded ? 0.36 : 0.08);
+      this.worldQuat.slerp(this._targetQuat, this.grounded ? 0.36 : 0.08);
     }
     this.car.root.position.copy(this.pos);
     this.car.root.quaternion.copy(this.worldQuat);
@@ -8117,6 +8237,12 @@ class RaceManager {
     this.standings = [];
     this.rivals = [];
 
+    // Scratch pool (zero per-frame allocations across 5 AI rivals)
+    this._rFwd = new THREE.Vector3();
+    this._rRight = new THREE.Vector3();
+    this._rNegFwd = new THREE.Vector3();
+    this._rRotMat = new THREE.Matrix4();
+
     this._initRivals();
   }
 
@@ -8211,11 +8337,12 @@ class RaceManager {
     r.pos.copy(pt);
     r.model.root.position.copy(pt);
 
-    const fwd = f.tangent.clone().addScaledVector(f.right, -laneYaw).normalize();
+    const fwd = this._rFwd.copy(f.tangent).addScaledVector(f.right, -laneYaw).normalize();
     fwd.addScaledVector(norm, -fwd.dot(norm)).normalize();
-    const right = new THREE.Vector3().crossVectors(fwd, norm).normalize();
-    const rotMat = new THREE.Matrix4().makeBasis(right, norm, fwd.clone().negate());
-    r.quat.setFromRotationMatrix(rotMat);
+    const right = this._rRight.crossVectors(fwd, norm).normalize();
+    this._rNegFwd.copy(fwd).negate();
+    this._rRotMat.makeBasis(right, norm, this._rNegFwd);
+    r.quat.setFromRotationMatrix(this._rRotMat);
     r.model.root.quaternion.copy(r.quat);
   }
 
@@ -8425,15 +8552,16 @@ class RaceManager {
 }
 
 // Coastal Supercar TAXI Mode Manager:
-// Green pickup ring + animated waving passenger -> golden drop-off ring at named landmarks
-// with floating 3D golden guidance arrow, distance in meters, 22s fare timer, cash + drift/jump bonus + combo streak!
+// Sleek flat glowing ground ring (height <= 0.35m, opacity <= 0.25) + minimal floating pin
+// + realistic waiting passenger on sidewalk curb + ~1.5s hinged-door boarding & ~0.95s exit sequences
+// + 30-45s distance-scaled mission countdown + live ticking fare meter + On-Time & Smooth-Drive tip bonuses!
 const TAXI_LANDMARKS = [
-  { name: 'DOWNTOWN PLAZA', u: 0.04, lat: -5.8 },
-  { name: 'BAY BRIDGE', u: 0.27, lat: 4.5 },
-  { name: 'PALM BEACH', u: 0.46, lat: 5.5 },
-  { name: 'HARBOR HOTEL', u: 0.61, lat: -5.2 },
-  { name: 'SKYLINE TUNNEL', u: 0.76, lat: 4.2 },
-  { name: 'MARINA PROMENADE', u: 0.91, lat: -5.4 },
+  { name: 'DOWNTOWN PLAZA', u: 0.04, lat: 5.8 },
+  { name: 'BAY BRIDGE', u: 0.27, lat: 5.2 },
+  { name: 'PALM BEACH', u: 0.46, lat: 5.8 },
+  { name: 'HARBOR HOTEL', u: 0.61, lat: 5.6 },
+  { name: 'SKYLINE TUNNEL', u: 0.76, lat: 4.8 },
+  { name: 'MARINA PROMENADE', u: 0.91, lat: 5.6 },
 ];
 
 class TaxiModeManager {
@@ -8443,18 +8571,43 @@ class TaxiModeManager {
     this.cb = callbacks;
 
     this.active = false;
-    this.phase = 'pickup'; // 'pickup' | 'dropoff'
+    this.phase = 'pickup'; // 'pickup' | 'boarding' | 'dropoff' | 'exiting'
     this.cash = 0;
     this.combo = 1;
     this.completedTrips = 0;
-    this.timer = 22.0;
+    this.timer = 34.0;
+    this.timerMax = 34.0;
+    this.estFare = 280;
+    this.liveMeter = 0;
     this.distanceM = 0;
     this.targetLandmark = TAXI_LANDMARKS[0];
     this.targetPos = new THREE.Vector3();
+    this.curbPos = new THREE.Vector3();
     this.targetU = 0.04;
-    this.targetLat = -5.8;
+    this.targetLat = 5.8;
     this.tripBonus = 0;
+    this.scrapeCount = 0;
+    this.scrapeDebounce = 0;
+    this.slowHintCooldown = 0;
     this.clock = 0;
+
+    // Boarding / exit choreography state
+    this.doorOpen = 0; // 0..1 synced to player supercar hinged door
+    this.seqTimer = 0;
+    this.seqDuration = 1.52;
+    this.seqDoorSoundFired = false;
+    this.pendingPayout = null;
+
+    // Scratch vectors (zero per-frame GC allocations)
+    this._up = new THREE.Vector3(0, 1, 0);
+    this._doorPos = new THREE.Vector3();
+    this._seatPos = new THREE.Vector3();
+    this._exitCurbPos = new THREE.Vector3();
+    this._carRight = new THREE.Vector3();
+    this._carFwd = new THREE.Vector3();
+    this._paxTmp = new THREE.Vector3();
+    this._prevPlayerPos = new THREE.Vector3();
+    this._hasPrevPos = false;
 
     this._buildVisuals();
   }
@@ -8464,15 +8617,15 @@ class TaxiModeManager {
     this.group.visible = false;
     this.scene.add(this.group);
 
-    // 1. Sleek VIP Ground Ring + Soft Low Vertical-Fade Rim Halo (height 0.72m <= 0.8m, opacity 0.20 <= 0.22)
+    // 1. Sleek Flat Glowing Ground Ring + Soft Low Vertical-Fade Rim Halo (height 0.32m <= 0.35m, opacity 0.22 <= 0.25)
     this.ringGroup = new THREE.Group();
     this.markerColor = new THREE.Color(0x28ff86);
 
-    // Thin outer glowing flat ground ring (0.24m crisp rim)
+    // Crisp outer glowing flat ground ring on road
     this.ringMat = new THREE.MeshBasicMaterial({
       color: this.markerColor.clone(),
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.80,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
@@ -8487,22 +8640,22 @@ class TaxiModeManager {
     this.innerRingMat = new THREE.MeshBasicMaterial({
       color: this.markerColor.clone(),
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.32,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
     });
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(2.78, 2.88, 48), this.innerRingMat);
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(2.82, 2.91, 48), this.innerRingMat);
     innerRing.rotation.x = -Math.PI * 0.5;
     innerRing.position.y = 0.055;
     this.ringGroup.add(innerRing);
 
-    // Very soft low fading rim halo (height = 0.72m, smooth vertical alpha fade from 0.20 at base to 0.0 at top)
+    // Ultra-subtle low fading rim halo (height = 0.30m, top at y = 0.33m <= 0.35m, max opacity = 0.22 <= 0.25)
     this.haloMat = new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: this.markerColor.clone() },
-        uMaxOpacity: { value: 0.20 },
+        uMaxOpacity: { value: 0.22 },
       },
       vertexShader: /* glsl */ `
         varying float vH;
@@ -8517,7 +8670,7 @@ class TaxiModeManager {
         uniform float uMaxOpacity;
         varying float vH;
         void main() {
-          float fade = pow(clamp(1.0 - vH, 0.0, 1.0), 2.1);
+          float fade = pow(clamp(1.0 - vH, 0.0, 1.0), 2.2);
           gl_FragColor = vec4(uColor, fade * uMaxOpacity);
         }
       `,
@@ -8526,36 +8679,179 @@ class TaxiModeManager {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const haloGeo = new THREE.CylinderGeometry(3.62, 3.60, 0.72, 48, 1, true);
+    const haloGeo = new THREE.CylinderGeometry(3.61, 3.60, 0.30, 48, 1, true);
     const halo = new THREE.Mesh(haloGeo, this.haloMat);
-    halo.position.y = 0.38;
+    halo.position.y = 0.18;
     this.ringGroup.add(halo);
 
-    // 2. Compact Floating Minimal Pin Arrow hovering cleanly above the ground ring (never blocks road or scenery)
+    // 2. Tiny Minimal Floating Pin Arrow cleanly above ring (never blocks road or scenery)
     this.pinGroup = new THREE.Group();
     this.pinMat = new THREE.MeshStandardMaterial({
       color: this.markerColor.clone(),
       emissive: this.markerColor.clone(),
-      emissiveIntensity: 1.55,
+      emissiveIntensity: 1.5,
       roughness: 0.22,
-      metalness: 0.65,
+      metalness: 0.68,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.90,
     });
-    // Slim minimal downward pointer cone + delicate top halo ring
-    const pinTip = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.62, 16), this.pinMat);
-    pinTip.rotation.x = Math.PI; // points cleanly downward toward the ring center
+    const pinTip = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.48, 16), this.pinMat);
+    pinTip.rotation.x = Math.PI;
     pinTip.position.y = 0.0;
     this.pinGroup.add(pinTip);
 
-    const pinCap = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.045, 10, 24), this.pinMat);
-    pinCap.position.y = 0.56;
+    const pinCap = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.036, 10, 22), this.pinMat);
+    pinCap.position.y = 0.42;
     this.pinGroup.add(pinCap);
 
-    this.pinGroup.position.y = 2.05;
+    this.pinGroup.position.y = 1.65;
     this.ringGroup.add(this.pinGroup);
 
     this.group.add(this.ringGroup);
+
+    // 3. Well-Proportioned Waiting VIP Passenger (smooth sculpted limbs, coat, waving arm, transparent-ready for smooth seat fade)
+    this._buildPassenger();
+  }
+
+  _buildPassenger() {
+    this.passenger = new THREE.Group();
+    this.paxMaterials = [];
+
+    const makePaxMat = (color, roughness = 0.55, metalness = 0.08, emissive = 0x000000, emissiveIntensity = 0) => {
+      const m = new THREE.MeshStandardMaterial({
+        color,
+        roughness,
+        metalness,
+        emissive,
+        emissiveIntensity,
+        transparent: true,
+        opacity: 1.0,
+      });
+      this.paxMaterials.push(m);
+      return m;
+    };
+
+    const suitMat = makePaxMat(0x1f2838, 0.52, 0.12);
+    const trouserMat = makePaxMat(0x161b26, 0.60, 0.08);
+    const shirtMat = makePaxMat(0xeef2f8, 0.42, 0.04, 0x222830, 0.18);
+    const skinMat = makePaxMat(0xdca988, 0.58, 0.04);
+    const hairMat = makePaxMat(0x1a1514, 0.65, 0.10);
+    const shoeMat = makePaxMat(0x121216, 0.36, 0.22);
+    const badgeMat = makePaxMat(0xffd268, 0.25, 0.78, 0xffaa28, 0.55);
+
+    // Subtle ground contact shadow under shoes
+    const shadMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.paxMaterials.push(shadMat);
+    const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.36, 18), shadMat);
+    shadowDisc.rotation.x = -Math.PI * 0.5;
+    shadowDisc.position.y = 0.025;
+    this.passenger.add(shadowDisc);
+
+    // Legs (articulated hip pivots for natural walking stride)
+    const legGeo = new THREE.CapsuleGeometry(0.068, 0.64, 6, 10);
+    const shoeGeo = new THREE.SphereGeometry(0.075, 10, 8);
+    shoeGeo.scale(0.88, 0.52, 1.55);
+
+    this.paxLeftLeg = new THREE.Group();
+    this.paxLeftLeg.position.set(-0.105, 0.84, 0);
+    const lLeg = new THREE.Mesh(legGeo, trouserMat);
+    lLeg.position.y = -0.38;
+    const lShoe = new THREE.Mesh(shoeGeo, shoeMat);
+    lShoe.position.set(0, -0.79, 0.04);
+    this.paxLeftLeg.add(lLeg, lShoe);
+    this.passenger.add(this.paxLeftLeg);
+
+    this.paxRightLeg = new THREE.Group();
+    this.paxRightLeg.position.set(0.105, 0.84, 0);
+    const rLeg = new THREE.Mesh(legGeo, trouserMat);
+    rLeg.position.y = -0.38;
+    const rShoe = new THREE.Mesh(shoeGeo, shoeMat);
+    rShoe.position.set(0, -0.79, 0.04);
+    this.paxRightLeg.add(rLeg, rShoe);
+    this.passenger.add(this.paxRightLeg);
+
+    // Upper body pivot (bends smoothly forward when stepping into low supercar cockpit!)
+    this.paxUpper = new THREE.Group();
+    this.paxUpper.position.set(0, 0.86, 0);
+    this.passenger.add(this.paxUpper);
+
+    // Tapered tailored coat torso
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.155, 0.56, 14), suitMat);
+    torso.scale.set(1.0, 1.0, 0.66);
+    torso.position.y = 0.28;
+    this.paxUpper.add(torso);
+
+    // Crisp white shirt collar V-front + subtle gold lapel pin
+    const shirt = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.045, 0.22, 10), shirtMat);
+    shirt.position.set(0, 0.44, 0.095);
+    this.paxUpper.add(shirt);
+
+    const lapelPin = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), badgeMat);
+    lapelPin.position.set(0.08, 0.43, 0.125);
+    this.paxUpper.add(lapelPin);
+
+    // Rounded shoulders
+    const shoulderGeo = new THREE.SphereGeometry(0.078, 10, 8);
+    const lSh = new THREE.Mesh(shoulderGeo, suitMat);
+    lSh.position.set(-0.21, 0.51, 0);
+    const rSh = new THREE.Mesh(shoulderGeo, suitMat);
+    rSh.position.set(0.21, 0.51, 0);
+    this.paxUpper.add(lSh, rSh);
+
+    // Neck + Head + Sculpted Hair
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.09, 10), skinMat);
+    neck.position.y = 0.60;
+    this.paxUpper.add(neck);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.112, 14, 12), skinMat);
+    head.scale.set(0.92, 1.06, 0.96);
+    head.position.y = 0.74;
+    this.paxUpper.add(head);
+
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.116, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+    hair.scale.set(0.95, 1.04, 1.0);
+    hair.position.set(0, 0.755, -0.012);
+    this.paxUpper.add(hair);
+
+    // Articulated Left Arm (relaxed / walking swing)
+    const armGeo = new THREE.CapsuleGeometry(0.048, 0.46, 6, 8);
+    const handGeo = new THREE.SphereGeometry(0.046, 8, 8);
+
+    this.paxLeftArm = new THREE.Group();
+    this.paxLeftArm.position.set(-0.23, 0.50, 0);
+    const lArm = new THREE.Mesh(armGeo, suitMat);
+    lArm.position.y = -0.25;
+    const lHand = new THREE.Mesh(handGeo, skinMat);
+    lHand.position.y = -0.52;
+    this.paxLeftArm.add(lArm, lHand);
+    this.paxUpper.add(this.paxLeftArm);
+
+    // Articulated Right Arm (waves smoothly to hail the supercar taxi!)
+    this.paxRightArm = new THREE.Group();
+    this.paxRightArm.position.set(0.23, 0.50, 0);
+    const rArm = new THREE.Mesh(armGeo, suitMat);
+    rArm.position.y = -0.25;
+    const rHand = new THREE.Mesh(handGeo, skinMat);
+    rHand.position.y = -0.52;
+    this.paxRightArm.add(rArm, rHand);
+    this.paxUpper.add(this.paxRightArm);
+
+    this.group.add(this.passenger);
+  }
+
+  _setPassengerOpacity(alpha) {
+    const a = THREE.MathUtils.clamp(alpha, 0, 1);
+    this.passenger.visible = a > 0.01;
+    for (let i = 0; i < this.paxMaterials.length; i++) {
+      const m = this.paxMaterials[i];
+      // Contact shadow stays capped at 0.42
+      m.opacity = i === 0 ? a * 0.42 : a;
+    }
   }
 
   _applyMarkerColor(hex) {
@@ -8572,12 +8868,29 @@ class TaxiModeManager {
     this.targetPos.copy(this.track.getTrackPoint(s, lat));
     const norm = this.track.getTrackNormal(s, lat);
     this.ringGroup.position.copy(this.targetPos);
-    this.ringGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), norm);
+    this.ringGroup.quaternion.setFromUnitVectors(this._up, norm);
+
+    // Place sidewalk curb anchor beside the ring on top of the beveled concrete curb
+    const sideSign = lat >= 0 ? 1 : -1;
+    const curbLat = sideSign * (this.track.halfWidth + 0.34);
+    this.curbPos.copy(this.track.getTrackPoint(s, curbLat));
+    this.curbPos.y += 0.07;
+  }
+
+  isDoorSequenceActive() {
+    return this.active && (this.phase === 'boarding' || this.phase === 'exiting');
+  }
+
+  notifyScrape() {
+    if (!this.active || this.phase !== 'dropoff' || this.scrapeDebounce > 0) return;
+    this.scrapeCount += 1;
+    this.scrapeDebounce = 0.75;
   }
 
   setModeActive(isTaxi, playerU = 0.004) {
     this.active = isTaxi;
     this.group.visible = isTaxi;
+    this.doorOpen = 0;
     if (isTaxi) {
       this.reset(playerU);
     }
@@ -8588,44 +8901,141 @@ class TaxiModeManager {
     this.combo = 1;
     this.completedTrips = 0;
     this.tripBonus = 0;
+    this.liveMeter = 0;
+    this.scrapeCount = 0;
+    this.doorOpen = 0;
+    this._hasPrevPos = false;
     this._spawnPickup(playerU);
   }
 
   _spawnPickup(playerU) {
     this.phase = 'pickup';
-    this.timer = 22.0;
+    this.timer = 34.0;
+    this.timerMax = 34.0;
+    this.liveMeter = 0;
     this.tripBonus = 0;
-    // Place pickup ~140-190m ahead of player along the circuit
-    const aheadU = (playerU + 0.062) % 1;
+    this.scrapeCount = 0;
+    this.doorOpen = 0;
+
+    // Place pickup ~140-175m ahead along the right curb so passenger boards cleanly on the passenger door (+X) side!
+    const aheadU = (playerU + 0.054) % 1;
     this.targetU = aheadU;
-    this.targetLat = (Math.floor(aheadU * 10) % 2 === 0) ? -5.8 : 5.8;
+    this.targetLat = 5.8;
     this.targetLandmark = this._nearestLandmark(aheadU);
 
     this._applyMarkerColor(0x28ff86);
     this._placeMarkerOnRoad(this.targetU, this.targetLat);
+
+    // Stand waiting passenger cleanly on the sidewalk curb beside the pickup ring, facing the road
+    this.passenger.position.copy(this.curbPos);
+    this.passenger.lookAt(this.targetPos.x, this.curbPos.y, this.targetPos.z);
+    this.paxUpper.rotation.set(0, 0, 0);
+    this.paxUpper.position.y = 0.86;
+    this.paxLeftLeg.rotation.x = 0;
+    this.paxRightLeg.rotation.x = 0;
+    this.paxLeftArm.rotation.set(0, 0, 0.08);
+    this._setPassengerOpacity(1.0);
+    this.ringGroup.visible = true;
+  }
+
+  _beginBoarding(player) {
+    this.phase = 'boarding';
+    this.seqTimer = 0;
+    this.seqDuration = 1.52;
+    this.seqDoorSoundFired = false;
+    this.doorOpen = 0;
+    this.ringGroup.visible = false;
+
+    // Compute world coordinates for passenger-side (+X) door entry & interior seat
+    this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
+    this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
+    this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.48).addScaledVector(this._carFwd, -0.05);
+    this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.34).addScaledVector(this._carFwd, 0.04);
+    this._seatPos.y = player.pos.y + 0.14;
   }
 
   _spawnDropoff(playerU) {
     this.phase = 'dropoff';
-    this.timer = 22.0;
+    this.doorOpen = 0;
     this.tripBonus = 0;
+    this.scrapeCount = 0;
+    this.scrapeDebounce = 0;
+    this._hasPrevPos = false;
 
-    // Pick the next landmark 0.14..0.38 ahead along the loop so 22s is exciting & fair
+    // Pick next named landmark 0.16..0.42 ahead around the coastal loop
     let chosen = TAXI_LANDMARKS[0];
     let bestDu = 99;
     for (const lm of TAXI_LANDMARKS) {
       const du = ((lm.u - playerU) % 1 + 1) % 1;
-      if (du >= 0.14 && du < bestDu) {
+      if (du >= 0.16 && du < bestDu) {
         bestDu = du;
         chosen = lm;
       }
     }
+    if (bestDu > 1) bestDu = 0.24;
+
+    const tripDistM = Math.round(bestDu * this.track.totalLength);
+    // Fixed realistic countdown: 30s-45s scaled cleanly by route distance
+    this.timerMax = Math.round(THREE.MathUtils.clamp(28 + (tripDistM - 420) * 0.022, 30, 45));
+    this.timer = this.timerMax;
+    this.estFare = Math.round(60 + tripDistM * 0.34);
+    this.liveMeter = 60.0; // Base flag-drop fare
+
     this.targetLandmark = chosen;
     this.targetU = chosen.u;
     this.targetLat = chosen.lat;
 
     this._applyMarkerColor(0xffcf46);
     this._placeMarkerOnRoad(this.targetU, this.targetLat);
+    this.ringGroup.visible = true;
+    this._setPassengerOpacity(0);
+
+    if (this.cb.onTripStart) {
+      this.cb.onTripStart(this.targetLandmark.name, this.timerMax, this.estFare);
+    }
+  }
+
+  _beginExiting(player) {
+    this.phase = 'exiting';
+    this.seqTimer = 0;
+    this.seqDuration = 0.95;
+    this.seqDoorSoundFired = false;
+    this.doorOpen = 0;
+    this.ringGroup.visible = false;
+
+    // Calculate live meter + On-Time bonus + Smooth-Drive VIP tip!
+    const meterFare = Math.round(this.liveMeter);
+    const onTimeBonus = Math.round(this.timer * 7.5);
+    const smoothTip = this.scrapeCount === 0
+      ? Math.round(meterFare * 0.30)
+      : (this.scrapeCount === 1 ? Math.round(meterFare * 0.12) : 0);
+    const stuntBonus = Math.round(this.tripBonus);
+    const usedCombo = this.combo;
+    const totalEarned = Math.round((meterFare + onTimeBonus + smoothTip + stuntBonus) * usedCombo);
+
+    this.pendingPayout = {
+      destName: this.targetLandmark.name,
+      meterFare,
+      onTimeBonus,
+      smoothTip,
+      stuntBonus,
+      usedCombo,
+      totalEarned,
+    };
+
+    // Anchor exit positions on passenger side (+X) stepping cleanly out toward sidewalk
+    this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
+    this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
+    this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.36).addScaledVector(this._carFwd, 0.04);
+    this._seatPos.y = player.pos.y + 0.12;
+    this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.55).addScaledVector(this._carFwd, -0.05);
+    this._doorPos.y = player.pos.y;
+    this._exitCurbPos.copy(player.pos).addScaledVector(this._carRight, 3.15).addScaledVector(this._carFwd, 0.15);
+    this._exitCurbPos.y = player.pos.y;
+
+    this.passenger.position.copy(this._seatPos);
+    this.passenger.lookAt(this._exitCurbPos.x, this._seatPos.y, this._exitCurbPos.z);
+    this._setPassengerOpacity(0);
   }
 
   _nearestLandmark(u) {
@@ -8646,29 +9056,200 @@ class TaxiModeManager {
     if (!this.active) return;
     const clampedDt = Math.min(dt, 0.05);
     this.clock += clampedDt;
+    if (this.scrapeDebounce > 0) this.scrapeDebounce = Math.max(0, this.scrapeDebounce - clampedDt);
+    if (this.slowHintCooldown > 0) this.slowHintCooldown = Math.max(0, this.slowHintCooldown - clampedDt);
 
-    // Gentle subtle pulse on the ground ring + calm bob/spin on the compact pin above it
-    const pulse = 1.0 + Math.sin(this.clock * 3.6) * 0.035;
-    this.ringGroup.scale.set(pulse, 1.0, pulse);
-    this.pinGroup.position.y = 2.05 + Math.sin(this.clock * 3.4) * 0.22;
-    this.pinGroup.rotation.y = this.clock * 1.4;
+    // Subtle ground ring pulse + tiny floating pin bob
+    if (this.ringGroup.visible) {
+      const pulse = 1.0 + Math.sin(this.clock * 3.4) * 0.03;
+      this.ringGroup.scale.set(pulse, 1.0, pulse);
+      this.pinGroup.position.y = 1.65 + Math.sin(this.clock * 3.2) * 0.15;
+      this.pinGroup.rotation.y = this.clock * 1.4;
+    }
 
+    // --- PHASE: BOARDING (~1.52s) ---
+    if (this.phase === 'boarding') {
+      this.seqTimer += clampedDt;
+      const t = this.seqTimer;
+
+      // Gently bring supercar to a poised standstill while passenger boards
+      player.forwardSpeed *= Math.exp(-8.5 * clampedDt);
+      player.lateralSpeed *= Math.exp(-10.0 * clampedDt);
+      if (Math.abs(player.forwardSpeed) < 0.08) player.forwardSpeed = 0;
+
+      // Refresh door/seat anchors in case car eased to final stop
+      this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
+      this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
+      this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.46).addScaledVector(this._carFwd, -0.05);
+      this._doorPos.y = player.pos.y;
+      this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.34).addScaledVector(this._carFwd, 0.04);
+      this._seatPos.y = player.pos.y + 0.12;
+
+      if (t < 0.56) {
+        // 0.00 - 0.56s: Passenger walks briskly from sidewalk curb to passenger door
+        const w = t / 0.56;
+        const easeW = w * w * (3 - 2 * w);
+        this.passenger.position.lerpVectors(this.curbPos, this._doorPos, easeW);
+        this.passenger.lookAt(this._doorPos.x, this.passenger.position.y, this._doorPos.z);
+        const stride = Math.sin(t * 17.0);
+        this.paxLeftLeg.rotation.x = stride * 0.55;
+        this.paxRightLeg.rotation.x = -stride * 0.55;
+        this.paxLeftArm.rotation.set(-stride * 0.42, 0, 0.08);
+        this.paxRightArm.rotation.set(stride * 0.42, 0, -0.08);
+        this.paxUpper.rotation.x = 0.08;
+        this.paxUpper.position.y = 0.86 + Math.abs(stride) * 0.03;
+        this._setPassengerOpacity(1.0);
+      } else if (t < 1.12) {
+        // 0.56 - 1.12s: Passenger bends down, enters cockpit & fades cleanly into seat
+        const e = (t - 0.56) / 0.56;
+        const easeE = e * e * (3 - 2 * e);
+        this.passenger.position.lerpVectors(this._doorPos, this._seatPos, easeE);
+        this.passenger.lookAt(this._seatPos.x, this.passenger.position.y, this._seatPos.z);
+        this.paxLeftLeg.rotation.x = -easeE * 0.55;
+        this.paxRightLeg.rotation.x = -easeE * 0.35;
+        this.paxUpper.rotation.x = 0.12 + easeE * 0.58;
+        this.paxUpper.position.y = 0.86 - easeE * 0.26;
+        this._setPassengerOpacity(1.0 - Math.pow(e, 1.35));
+      } else {
+        this._setPassengerOpacity(0);
+      }
+
+      // Hinged door choreography: open (0.30..0.64s) -> hold open (0.64..1.12s) -> swing shut (1.12..1.48s)
+      if (t < 0.30) {
+        this.doorOpen = 0;
+      } else if (t < 0.64) {
+        this.doorOpen = (t - 0.30) / 0.34;
+      } else if (t < 1.12) {
+        this.doorOpen = 1.0;
+      } else if (t < 1.48) {
+        this.doorOpen = 1.0 - (t - 1.12) / 0.36;
+      } else {
+        this.doorOpen = 0;
+      }
+
+      if (!this.seqDoorSoundFired && t >= 1.44) {
+        this.seqDoorSoundFired = true;
+        if (this.cb.onDoorThud) this.cb.onDoorThud(true);
+      }
+
+      if (t >= this.seqDuration) {
+        this.doorOpen = 0;
+        this._spawnDropoff(player.trackU);
+      }
+      return;
+    }
+
+    // --- PHASE: EXITING (~0.95s) ---
+    if (this.phase === 'exiting') {
+      this.seqTimer += clampedDt;
+      const t = this.seqTimer;
+
+      player.forwardSpeed *= Math.exp(-9.0 * clampedDt);
+      player.lateralSpeed *= Math.exp(-10.0 * clampedDt);
+      if (Math.abs(player.forwardSpeed) < 0.08) player.forwardSpeed = 0;
+
+      // Door swings open (0..0.26s) -> holds (0.26..0.62s) -> closes (0.62..0.90s)
+      if (t < 0.26) {
+        this.doorOpen = t / 0.26;
+      } else if (t < 0.62) {
+        this.doorOpen = 1.0;
+      } else if (t < 0.90) {
+        this.doorOpen = 1.0 - (t - 0.62) / 0.28;
+      } else {
+        this.doorOpen = 0;
+      }
+
+      // Passenger emerges from seat, steps out toward curb & fades smoothly
+      if (t >= 0.16 && t <= 0.84) {
+        const u = (t - 0.16) / 0.68;
+        this.passenger.position.lerpVectors(this._seatPos, this._exitCurbPos, u);
+        this.passenger.lookAt(this._exitCurbPos.x, this.passenger.position.y, this._exitCurbPos.z);
+        const stride = Math.sin(u * Math.PI * 3.5);
+        this.paxLeftLeg.rotation.x = stride * 0.45;
+        this.paxRightLeg.rotation.x = -stride * 0.45;
+        this.paxUpper.rotation.x = Math.max(0, (1 - u * 2.2) * 0.48);
+        this.paxUpper.position.y = 0.86 - Math.max(0, (1 - u * 2.2) * 0.22);
+        const fadeIn = Math.min(1, u * 3.2);
+        const fadeOut = Math.min(1, (1 - u) * 2.5);
+        this._setPassengerOpacity(Math.min(fadeIn, fadeOut));
+      } else {
+        this._setPassengerOpacity(0);
+      }
+
+      if (!this.seqDoorSoundFired && t >= 0.86) {
+        this.seqDoorSoundFired = true;
+        if (this.cb.onDoorThud) this.cb.onDoorThud(false);
+      }
+
+      if (t >= this.seqDuration) {
+        this.doorOpen = 0;
+        const pay = this.pendingPayout;
+        this.pendingPayout = null;
+        if (pay) {
+          this.cash += pay.totalEarned;
+          this.completedTrips += 1;
+          this.combo = Math.min(5, this.combo + 1);
+          if (this.cb.onDropoff) {
+            this.cb.onDropoff(
+              pay.destName,
+              pay.totalEarned,
+              pay.onTimeBonus,
+              pay.smoothTip,
+              pay.usedCombo,
+              this.cash
+            );
+          }
+        }
+        this._spawnPickup(player.trackU);
+      }
+      return;
+    }
+
+    // --- ACTIVE DRIVING PHASES: PICKUP & DROPOFF ---
     const dx = this.targetPos.x - player.pos.x;
     const dz = this.targetPos.z - player.pos.z;
-
-    // Distance along track or direct
     const directDist = Math.hypot(dx, dz);
     let du = ((this.targetU - player.trackU) % 1 + 1) % 1;
     if (du > 0.85) du = 0;
-    this.distanceM = Math.round(Math.min(directDist, du * this.track.totalLength + 25));
+    this.distanceM = Math.round(Math.min(directDist, du * this.track.totalLength + 20));
 
-    // Accumulate drift & jump bonus while carrying a passenger
+    if (this.phase === 'pickup') {
+      // Waiting passenger waves gracefully on the sidewalk curb facing the approaching supercar!
+      this.passenger.lookAt(player.pos.x, this.curbPos.y, player.pos.z);
+      const wave = Math.sin(this.clock * 6.2);
+      this.paxRightArm.rotation.set(0, 0, -2.55 + wave * 0.34);
+      this.paxLeftArm.rotation.set(0, 0, 0.08 + Math.sin(this.clock * 2.0) * 0.04);
+      this.paxUpper.position.y = 0.86 + Math.sin(this.clock * 3.1) * 0.015;
+
+      // Trigger ~1.5s boarding sequence when player slows/stops inside green pickup ring
+      if (directDist < 10.2) {
+        if (player.speedKmh < 52) {
+          this._beginBoarding(player);
+        } else if (this.slowHintCooldown <= 0) {
+          this.slowHintCooldown = 1.6;
+          if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN TO PICK UP PASSENGER');
+        }
+      }
+      return;
+    }
+
     if (this.phase === 'dropoff') {
+      // Live ticking taxi fare meter (distance driven + elapsed ride time)
+      let movedM = 0;
+      if (this._hasPrevPos) {
+        movedM = this._prevPlayerPos.distanceTo(player.pos);
+        if (movedM > 15) movedM = 0; // ignore teleports
+      }
+      this._prevPlayerPos.copy(player.pos);
+      this._hasPrevPos = true;
+
+      this.liveMeter += movedM * 0.32 + clampedDt * 1.35;
+
       if (player.isDrifting) {
-        this.tripBonus += clampedDt * 85 * player.driftSlip;
+        this.tripBonus += clampedDt * 45 * player.driftSlip;
       }
       if (!player.grounded) {
-        this.tripBonus += clampedDt * 180;
+        this.tripBonus += clampedDt * 95;
       }
 
       this.timer = Math.max(0, this.timer - clampedDt);
@@ -8678,28 +9259,15 @@ class TaxiModeManager {
         this._spawnPickup(player.trackU);
         return;
       }
-    }
 
-    // Check arrival inside green pickup or golden drop-off ring
-    if (directDist < 10.5) {
-      if (this.phase === 'pickup') {
-        this._spawnDropoff(player.trackU);
-        if (this.cb.onPickup) {
-          this.cb.onPickup(this.targetLandmark.name, this.timer);
+      // Trigger ~0.95s exit sequence when player slows/stops gently inside golden drop-off ring
+      if (directDist < 10.5) {
+        if (player.speedKmh < 62) {
+          this._beginExiting(player);
+        } else if (this.slowHintCooldown <= 0) {
+          this.slowHintCooldown = 1.6;
+          if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN TO DROP OFF PASSENGER');
         }
-      } else {
-        const baseFare = 350;
-        const speedBonus = Math.round(this.timer * 24);
-        const stuntBonus = Math.round(this.tripBonus);
-        const earned = (baseFare + speedBonus + stuntBonus) * this.combo;
-        this.cash += earned;
-        this.completedTrips += 1;
-        const usedCombo = this.combo;
-        this.combo = Math.min(5, this.combo + 1);
-        if (this.cb.onDropoff) {
-          this.cb.onDropoff(this.targetLandmark.name, earned, stuntBonus, usedCombo, this.cash);
-        }
-        this._spawnPickup(player.trackU);
       }
     }
   }
@@ -9014,17 +9582,17 @@ class CinematicPostPipeline {
       this.bloomScale = 0.25;
     } else if (preset === 'high') {
       this.enabled = true;
-      this.bloomScale = 0.45;
+      this.bloomScale = 0.38;
       this.blurPasses = 1;
     } else if (preset === 'ultra') {
       this.enabled = true;
-      this.bloomScale = 0.55;
-      this.blurPasses = 2;
+      this.bloomScale = 0.45;
+      this.blurPasses = 1;
     } else {
-      // ultra_max
+      // ultra_max: crisp half-resolution selective bloom (1 separable pass -> buttery 60 FPS mobile!)
       this.enabled = true;
-      this.bloomScale = 0.62;
-      this.blurPasses = 2;
+      this.bloomScale = 0.50;
+      this.blurPasses = 1;
     }
     this.resize(width, height);
   }
@@ -9336,24 +9904,35 @@ class RacingVFXSystem {
   }
 
   update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night') {
+    if (!this._v1) {
+      this._v1 = new THREE.Vector3();
+      this._v2 = new THREE.Vector3();
+      this._v3 = new THREE.Vector3();
+    }
+    const v1 = this._v1;
+    const v2 = this._v2;
+    const v3 = this._v3;
+
     // 1. Emit rear tire drift smoke & persistent dark skid marks
     if (player.grounded && player.driftSlip > 0.24 && player.speedKmh > 32) {
       this.smokeEmitAccum += dt * (28 * player.driftSlip);
       this.skidEmitAccum += dt * (player.speedKmh * 0.36);
 
-      const leftRear = new THREE.Vector3(-0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
-      const rightRear = new THREE.Vector3(0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
+      v1.set(-0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
+      v2.set(0.92, 0.14, 1.38).applyQuaternion(player.worldQuat).add(player.pos);
 
       while (this.smokeEmitAccum >= 1) {
         this.smokeEmitAccum -= 1;
-        this.emitSmoke(leftRear, player.vel, player.driftSlip);
-        this.emitSmoke(rightRear, player.vel, player.driftSlip);
+        this.emitSmoke(v1, player.vel, player.driftSlip);
+        this.emitSmoke(v2, player.vel, player.driftSlip);
       }
 
       if (this.skidEmitAccum >= 1) {
         this.skidEmitAccum = 0;
-        this.stampSkid(leftRear.setY(player.pos.y), player.worldQuat);
-        this.stampSkid(rightRear.setY(player.pos.y), player.worldQuat);
+        v1.y = player.pos.y;
+        v2.y = player.pos.y;
+        this.stampSkid(v1, player.worldQuat);
+        this.stampSkid(v2, player.worldQuat);
       }
     }
 
@@ -9361,48 +9940,46 @@ class RacingVFXSystem {
     const isRain = weatherMode === 'rain';
     const isSnow = weatherMode === 'snow';
     const isVolcano = weatherMode === 'volcano';
-    const sprayRateMult = isRain ? 1.85 : (isSnow ? 1.45 : (isVolcano ? 0.65 : 1.0));
-    const sprayOpBoost = isRain ? 1.35 : (isSnow ? 1.25 : 0.92);
+    const sprayRateMult = isRain ? 1.65 : (isSnow ? 1.35 : (isVolcano ? 0.65 : 1.0));
+    const sprayOpBoost = isRain ? 1.32 : (isSnow ? 1.22 : 0.90);
     const sprayTint = isSnow ? 0xeef8ff : (isVolcano ? 0xff9a66 : 0xd8ecfa);
 
     if (player.grounded && player.speedKmh > 55) {
       const spdRatio = THREE.MathUtils.clamp((player.speedKmh - 55) / 230, 0.18, 1.0);
-      this.sprayEmitAccum += dt * (16 + spdRatio * 24) * sprayRateMult;
+      this.sprayEmitAccum += dt * (14 + spdRatio * 20) * sprayRateMult;
       while (this.sprayEmitAccum >= 1) {
         this.sprayEmitAccum -= 1;
-        const lSpray = new THREE.Vector3(-0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
-        const rSpray = new THREE.Vector3(0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
-        this.emitSpray(lSpray, player.vel, spdRatio * sprayOpBoost, sprayTint);
-        this.emitSpray(rSpray, player.vel, spdRatio * sprayOpBoost, sprayTint);
+        v1.set(-0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
+        v2.set(0.96, 0.16, 1.82).applyQuaternion(player.worldQuat).add(player.pos);
+        this.emitSpray(v1, player.vel, spdRatio * sprayOpBoost, sprayTint);
+        this.emitSpray(v2, player.vel, spdRatio * sprayOpBoost, sprayTint);
       }
     }
 
-    // 2b. Wet-road water spray / frosty mist behind nearby AI rival supercars (within 95m)
+    // 2b. Wet-road water spray / frosty mist behind nearby AI rival supercars (within 90m)
     if (rivals && rivals.length > 0 && cameraPos) {
-      this.rivalSprayAccum += dt * 18 * sprayRateMult;
+      this.rivalSprayAccum += dt * 16 * sprayRateMult;
       if (this.rivalSprayAccum >= 1) {
         this.rivalSprayAccum = 0;
-        const tmpVel = new THREE.Vector3();
         for (let i = 0; i < rivals.length; i++) {
           const r = rivals[i];
           if (!r.model.root.visible || r.speed < 15) continue;
-          if (r.pos.distanceToSquared(cameraPos) > 9025) continue; // > 95m skip
+          if (r.pos.distanceToSquared(cameraPos) > 8100) continue;
           const spdRatio = THREE.MathUtils.clamp((r.speed * 3.6 - 55) / 230, 0.18, 0.92);
-          tmpVel.set(0, 0, -r.speed).applyQuaternion(r.quat);
-          const lS = new THREE.Vector3(-0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
-          const rS = new THREE.Vector3(0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
-          this.emitSpray(lS, tmpVel, spdRatio * 0.88 * sprayOpBoost, sprayTint);
-          this.emitSpray(rS, tmpVel, spdRatio * 0.88 * sprayOpBoost, sprayTint);
+          v3.set(0, 0, -r.speed).applyQuaternion(r.quat);
+          v1.set(-0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
+          v2.set(0.96, 0.16, 1.82).applyQuaternion(r.quat).add(r.pos);
+          this.emitSpray(v1, v3, spdRatio * 0.88 * sprayOpBoost, sprayTint);
+          this.emitSpray(v2, v3, spdRatio * 0.88 * sprayOpBoost, sprayTint);
         }
       }
     }
 
     // 3. Emit golden-orange guardrail scrape sparks continuously while scraping
     if (player.scrapingWall && player.speedKmh > 35) {
-      const sideX = player.scrapeSide * 1.05;
-      const scrapePos = new THREE.Vector3(sideX, 0.45, 0.2).applyQuaternion(player.worldQuat).add(player.pos);
-      const inward = new THREE.Vector3(-player.scrapeSide, 0.35, 0).applyQuaternion(player.worldQuat).normalize();
-      this.emitSparks(scrapePos, player.vel, inward, 3, player.pos.y + 0.06);
+      v1.set(player.scrapeSide * 1.05, 0.45, 0.2).applyQuaternion(player.worldQuat).add(player.pos);
+      v2.set(-player.scrapeSide, 0.35, 0).applyQuaternion(player.worldQuat).normalize();
+      this.emitSparks(v1, player.vel, v2, 3, player.pos.y + 0.06);
     }
 
     // Update smoke pool
@@ -9436,7 +10013,7 @@ class RacingVFXSystem {
       p.sprite.material.opacity = (1 - t) * (1 - t) * p.baseOpacity;
     }
 
-    // Update spark pool with gravity & asphalt bounce
+    // Update spark pool with gravity & asphalt bounce (zero Vector3 clone per spark!)
     for (const s of this.sparks) {
       if (s.age >= s.life) continue;
       s.age += dt;
@@ -9450,7 +10027,8 @@ class RacingVFXSystem {
         s.mesh.position.y = s.groundY;
         s.vel.y = Math.abs(s.vel.y) * 0.45;
       }
-      s.mesh.lookAt(s.mesh.position.clone().add(s.vel));
+      v1.copy(s.mesh.position).add(s.vel);
+      s.mesh.lookAt(v1);
       const fade = 1 - s.age / s.life;
       s.mesh.scale.set(fade, fade, 0.4 + fade * 0.9);
     }
@@ -9483,13 +10061,20 @@ class ApexHorizonGame {
     this.keys = new Set();
     this.touchInput = { left: false, right: false, gas: false, brake: false, nitro: false };
 
-    // Camera physics state
+    // Camera physics state & reusable scratch vectors (zero per-frame GC allocations)
     this.camPos = new THREE.Vector3(0, 12, 265);
     this.camLookAt = new THREE.Vector3(0, 8, 240);
     this.camShake = 0;
     this.camRoll = 0;
     this.camFov = 60;
     this.showcaseAngle = 0;
+    this._camV1 = new THREE.Vector3();
+    this._camV2 = new THREE.Vector3();
+    this._camV3 = new THREE.Vector3();
+    this._camSafePt = new THREE.Vector3();
+    this._sunV3 = new THREE.Vector3();
+    this._sunV2 = new THREE.Vector2();
+    this._sunParams = { sunScreen: this._sunV2, sunFlareVis: 0, godRayStrength: 0 };
 
     // Remote multiplayer cars rendered when NAPMultiplayerBridge connects peers
     this.remoteCars = new Map();
@@ -9537,7 +10122,7 @@ class ApexHorizonGame {
       }
     } catch {}
     this.needsPausedRender = true;
-    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 2.25));
+    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -9730,6 +10315,7 @@ class ApexHorizonGame {
       },
       onWallScrape: (_side, speed) => {
         this.camShake = Math.max(this.camShake, Math.min(0.42, speed * 0.004));
+        if (this.taxi) this.taxi.notifyScrape();
         if (Math.random() < 0.25) {
           this.audio.triggerImpact(0.28, true);
         }
@@ -9789,12 +10375,21 @@ class ApexHorizonGame {
     this.police.setModeActive(this.gameMode === 'chase');
 
     this.taxi = new TaxiModeManager(this.scene, this.track, {
-      onPickup: (destName, timer) => {
-        this.showToast(`PASSENGER ONBOARD • GO TO ${destName} (${Math.round(timer)}S)`, '#46ff98');
+      onDoorThud: (isBoarding) => {
+        this.audio.triggerTaxiDoor(isBoarding);
       },
-      onDropoff: (destName, earned, stuntBonus, combo) => {
-        const extra = stuntBonus > 10 ? ` +$${stuntBonus} STUNT` : '';
+      onTripStart: (destName, timerSec, estFare) => {
+        this.showToast(`DEST: ${destName} • ${timerSec}S • EST $${estFare}`, '#46ff98');
+      },
+      onDropoff: (destName, earned, onTimeBonus, smoothTip, combo) => {
+        const bonuses = [];
+        if (onTimeBonus > 0) bonuses.push(`+$${onTimeBonus} ON-TIME`);
+        if (smoothTip > 0) bonuses.push(`+$${smoothTip} SMOOTH TIP`);
+        const extra = bonuses.length > 0 ? ` • ${bonuses.join(' ')}` : '';
         this.showToast(`${destName} • +$${earned} (×${combo}${extra})`, '#ffdc82');
+      },
+      onSlowDownHint: (msg) => {
+        this.showToast(msg, '#ffcf68');
       },
       onFareExpired: () => {
         this.showToast('FARE TIME EXPIRED • NEXT PICKUP!', '#ff5c5c');
@@ -9884,7 +10479,7 @@ class ApexHorizonGame {
     } else if (this.gameMode === 'taxi' && this.taxi.active) {
       const tx = toX(this.taxi.targetPos.x);
       const ty = toY(this.taxi.targetPos.z);
-      const pinCol = this.taxi.phase === 'pickup' ? '#28ff84' : '#ffd246';
+      const pinCol = (this.taxi.phase === 'pickup' || this.taxi.phase === 'boarding') ? '#28ff84' : '#ffd246';
       ctx.strokeStyle = pinCol;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -9971,24 +10566,24 @@ class ApexHorizonGame {
   setGraphicsPreset(preset) {
     this.graphicsPreset = preset;
     const dpr = window.devicePixelRatio || 1;
-    const cap = this.isSoftwareRenderer ? 0.85 : 2.25;
+    const cap = this.isSoftwareRenderer ? 0.85 : 1.65;
     if (preset === 'lite') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 0.95, cap));
       this.renderer.shadowMap.enabled = false;
       this.envUpdateInterval = 6.0;
     } else if (preset === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.35, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.15, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
       this.envUpdateInterval = 2.8;
     } else if (preset === 'ultra') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.75, cap));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
-      this.envUpdateInterval = 1.4;
+      this.envUpdateInterval = 1.6;
     } else {
-      // ULTRA MAX (default): sharpest pixel ratio (up to 2.25), 2048 shadows, strongest clearcoat sheen & crisp bloom
-      this.renderer.setPixelRatio(Math.min(dpr, 2.25, cap));
+      // ULTRA MAX (default): mobile-tuned 60 FPS cap (dpr <= 1.5), crisp 1024 shadows, half-res bloom & rich reflections
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5, cap));
       this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
-      this.envUpdateInterval = 1.0;
+      this.envUpdateInterval = 1.2;
     }
     if (this.supercar && this.supercar.paintMaterial) {
       this.supercar.paintMaterial.envMapIntensity = preset === 'ultra_max' ? 1.75 : (preset === 'ultra' ? 1.45 : 1.25);
@@ -10531,9 +11126,9 @@ class ApexHorizonGame {
     const maxCamLat = Math.max(3.5, this.track.halfWidth - 1.65);
     if (Math.abs(samp.lateral) > maxCamLat) {
       const clampedLat = Math.sign(samp.lateral) * maxCamLat;
-      const safePt = samp.frame.pos.clone().addScaledVector(samp.frame.right, clampedLat);
-      posVec.x = safePt.x;
-      posVec.z = safePt.z;
+      this._camSafePt.copy(samp.frame.pos).addScaledVector(samp.frame.right, clampedLat);
+      posVec.x = this._camSafePt.x;
+      posVec.z = this._camSafePt.z;
     }
     return posVec;
   }
@@ -10543,15 +11138,16 @@ class ApexHorizonGame {
     const isPortrait = this.camera.aspect < 1.0;
     const speedRatio = Math.min(1, p.speedKmh / 360);
     const backDist = 5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0);
-    const trackTan = this.track.curve.getTangentAt(p.trackU).normalize();
+    const trackTan = this.track.curve.getTangentAt(p.trackU, this._camV3).normalize();
     const slopePitchLift = Math.max(0, -trackTan.y * 2.4);
     const height = 2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2 + slopePitchLift;
     const lookY = (isPortrait ? 0.72 : 1.05) + trackTan.y * 3.8;
-    const back = new THREE.Vector3(0, height, backDist).applyQuaternion(p.worldQuat);
-    this.camPos.copy(p.pos).add(back);
+    this._camV1.set(0, height, backDist).applyQuaternion(p.worldQuat);
+    this.camPos.copy(p.pos).add(this._camV1);
     this._clampCameraInsideGuardrails(this.camPos);
     this.camPos.y = Math.max(this.camPos.y, this._getCameraMinRoadY(backDist, 0));
-    this.camLookAt.copy(p.pos).add(new THREE.Vector3(0, lookY, -7.5).applyQuaternion(p.worldQuat));
+    this._camV2.set(0, lookY, -7.5).applyQuaternion(p.worldQuat);
+    this.camLookAt.copy(p.pos).add(this._camV2);
     if (this.started) {
       this.camFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (p.nitroActive ? 6 : 0);
       this.camera.fov = this.camFov;
@@ -10581,23 +11177,23 @@ class ApexHorizonGame {
       const p = this.physics;
       const mode = this._debugCamOverride;
       if (mode === 'closeup') {
-        const off = new THREE.Vector3(3.1, 1.32, -4.1).applyQuaternion(p.worldQuat);
-        this.camera.position.copy(p.pos).add(off);
+        this._camV1.set(3.1, 1.32, -4.1).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(p.pos).add(this._camV1);
         this.camera.lookAt(p.pos.x, p.pos.y + 0.62, p.pos.z);
         return;
       }
       if (mode === 'police' && this.police.units[0]?.active) {
         const copPos = this.police.units[0].pos;
-        const off = new THREE.Vector3(-4.6, 1.55, -5.2).applyQuaternion(p.worldQuat);
-        this.camera.position.copy(copPos).add(off);
+        this._camV1.set(-4.6, 1.55, -5.2).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(copPos).add(this._camV1);
         this.camera.lookAt(copPos.x + 0.4, copPos.y + 0.72, copPos.z + 0.2);
         return;
       }
       if (mode === 'puddle') {
-        const off = new THREE.Vector3(1.8, 1.15, 5.8).applyQuaternion(p.worldQuat);
-        this.camera.position.copy(p.pos).add(off);
-        const look = new THREE.Vector3(0.4, 0.35, -3.5).applyQuaternion(p.worldQuat).add(p.pos);
-        this.camera.lookAt(look);
+        this._camV1.set(1.8, 1.15, 5.8).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(p.pos).add(this._camV1);
+        this._camV2.set(0.4, 0.35, -3.5).applyQuaternion(p.worldQuat).add(p.pos);
+        this.camera.lookAt(this._camV2);
         return;
       }
       if (mode === 'sky') {
@@ -10629,7 +11225,7 @@ class ApexHorizonGame {
     const p = this.physics;
     const isPortrait = this.camera.aspect < 1.0;
     const speedRatio = Math.min(1, p.speedKmh / 360);
-    const trackTan = this.track.curve.getTangentAt(p.trackU).normalize();
+    const trackTan = this.track.curve.getTangentAt(p.trackU, this._camV3).normalize();
 
     // Dynamic FOV boost: 60 deg at rest -> 70 deg top speed -> 76 deg under N2O surge!
     const targetFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (p.nitroActive ? 6 : 0);
@@ -10641,51 +11237,51 @@ class ApexHorizonGame {
 
     if (this.cameraMode === 'hood') {
       // Centered neatly over the middle of the sculpted supercar hood!
-      const hoodPos = new THREE.Vector3(0, 1.12, -0.58).applyQuaternion(p.worldQuat).add(p.pos);
-      const ahead = new THREE.Vector3(0, 0.94 + trackTan.y * 4.0, -24).applyQuaternion(p.worldQuat).add(p.pos);
-      this.camPos.copy(hoodPos);
-      this.camLookAt.copy(ahead);
+      this._camV1.set(0, 1.12, -0.58).applyQuaternion(p.worldQuat).add(p.pos);
+      this._camV2.set(0, 0.94 + trackTan.y * 4.0, -24).applyQuaternion(p.worldQuat).add(p.pos);
+      this.camPos.copy(this._camV1);
+      this.camLookAt.copy(this._camV2);
     } else if (this.cameraMode === 'cinematic') {
       const sway = Math.sin(this.elapsed * 0.55) * 2.6;
       const backDist = 5.4 + (isPortrait ? 1.2 : 0) + speedRatio * 1.35;
-      const desiredOffset = new THREE.Vector3(
+      this._camV1.set(
         sway,
         1.75 + (isPortrait ? 0.35 : 0) + Math.max(0, -trackTan.y * 2.4) + Math.cos(this.elapsed * 0.4) * 0.45,
         backDist
-      ).applyQuaternion(p.worldQuat);
-      const desiredPos = p.pos.clone().add(desiredOffset);
-      this._clampCameraInsideGuardrails(desiredPos);
+      ).applyQuaternion(p.worldQuat).add(p.pos);
+      this._clampCameraInsideGuardrails(this._camV1);
       minRoadY = this._getCameraMinRoadY(backDist, sway);
-      desiredPos.y = Math.max(desiredPos.y, minRoadY);
-      this.camPos.lerp(desiredPos, Math.min(1, dt * 5.2));
+      this._camV1.y = Math.max(this._camV1.y, minRoadY);
+      this.camPos.lerp(this._camV1, Math.min(1, dt * 5.2));
       this._clampCameraInsideGuardrails(this.camPos);
       this.camPos.y = Math.max(this.camPos.y, minRoadY);
-      const desiredLook = p.pos.clone().add(new THREE.Vector3(0, (isPortrait ? 0.72 : 0.9) + trackTan.y * 3.5, -4.5).applyQuaternion(p.worldQuat));
-      this.camLookAt.lerp(desiredLook, Math.min(1, dt * 9.0));
+      this._camV2.set(0, (isPortrait ? 0.72 : 0.9) + trackTan.y * 3.5, -4.5).applyQuaternion(p.worldQuat).add(p.pos);
+      this.camLookAt.lerp(this._camV2, Math.min(1, dt * 9.0));
     } else {
       // Dynamic Chase Camera aligned smoothly to track vertical spline tangent + strictly clear of guardrails!
-      const driftSwing = THREE.MathUtils.clamp(-p.lateralSpeed * 0.08, -1.4, 1.4);
-      const backDist = 5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0);
+      const isDoorSeq = this.taxi && this.taxi.isDoorSequenceActive();
+      const driftSwing = isDoorSeq ? 1.85 : THREE.MathUtils.clamp(-p.lateralSpeed * 0.08, -1.4, 1.4);
+      const backDist = isDoorSeq
+        ? 4.65
+        : (5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0));
       const slopePitchLift = Math.max(0, -trackTan.y * 2.4);
-      const height = 2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2 + slopePitchLift;
-      const localOffset = new THREE.Vector3(driftSwing, height, backDist);
-      const worldOffset = localOffset.applyQuaternion(p.worldQuat);
-      const desiredPos = p.pos.clone().add(worldOffset);
-      this._clampCameraInsideGuardrails(desiredPos);
+      const height = (isDoorSeq ? 1.75 : (2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2)) + slopePitchLift;
+      this._camV1.set(driftSwing, height, backDist).applyQuaternion(p.worldQuat).add(p.pos);
+      this._clampCameraInsideGuardrails(this._camV1);
 
       // Strict minimum clearance clamp above BOTH car road height and camera-position road height!
       minRoadY = this._getCameraMinRoadY(backDist, driftSwing);
-      desiredPos.y = Math.max(desiredPos.y, minRoadY);
+      this._camV1.y = Math.max(this._camV1.y, minRoadY);
 
-      const posStiff = Math.min(1, dt * (7.5 + speedRatio * 3.5));
-      this.camPos.lerp(desiredPos, posStiff);
+      const posStiff = Math.min(1, dt * (isDoorSeq ? 6.0 : (7.5 + speedRatio * 3.5)));
+      this.camPos.lerp(this._camV1, posStiff);
       this._clampCameraInsideGuardrails(this.camPos);
       this.camPos.y = Math.max(this.camPos.y, minRoadY);
 
       const lookY = (isPortrait ? 0.72 : 1.05) + trackTan.y * 3.8;
-      const lookOffset = new THREE.Vector3(driftSwing * 0.25, lookY, -7.5).applyQuaternion(p.worldQuat);
-      const desiredLook = p.pos.clone().add(lookOffset);
-      this.camLookAt.lerp(desiredLook, Math.min(1, dt * 13.0));
+      this._camV2.set(isDoorSeq ? 0.75 : driftSwing * 0.25, isDoorSeq ? 0.85 : lookY, isDoorSeq ? -0.4 : -7.5)
+        .applyQuaternion(p.worldQuat).add(p.pos);
+      this.camLookAt.lerp(this._camV2, Math.min(1, dt * 13.0));
     }
 
     // Apply impact shake + subtle high-speed micro camera rumble (>190 km/h & N2O)
@@ -10770,18 +11366,32 @@ class ApexHorizonGame {
     } else if (isTaxi && this.taxi) {
       const destEl = document.getElementById('hud-taxi-dest');
       const metaEl = document.getElementById('hud-taxi-meta');
+      const ph = this.taxi.phase;
       if (destEl) {
-        if (this.taxi.phase === 'pickup') {
+        if (ph === 'pickup') {
           destEl.style.color = '#46ff98';
           destEl.textContent = `PICKUP • ${this.taxi.distanceM}M`;
-        } else {
+        } else if (ph === 'boarding') {
+          destEl.style.color = '#46ff98';
+          destEl.textContent = 'BOARDING PASSENGER...';
+        } else if (ph === 'exiting') {
           destEl.style.color = '#ffdc82';
-          destEl.textContent = `${this.taxi.targetLandmark.name} • ${this.taxi.distanceM}M`;
+          destEl.textContent = `ARRIVED • ${this.taxi.targetLandmark.name}`;
+        } else {
+          destEl.style.color = this.taxi.timer < 8 ? '#ff5c5c' : '#ffdc82';
+          destEl.textContent = `DEST: ${this.taxi.targetLandmark.name} • ${this.taxi.distanceM}M`;
         }
       }
       if (metaEl) {
-        const tStr = this.taxi.phase === 'dropoff' ? `${this.taxi.timer.toFixed(1)}S` : 'READY';
-        metaEl.textContent = `$${this.taxi.cash} • ${tStr} • ×${this.taxi.combo}`;
+        if (ph === 'dropoff') {
+          metaEl.textContent = `METER $${Math.round(this.taxi.liveMeter)} • ${this.taxi.timer.toFixed(1)}S • $${this.taxi.cash} • ×${this.taxi.combo}`;
+        } else if (ph === 'boarding') {
+          metaEl.textContent = `DOOR OPEN • BANK $${this.taxi.cash}`;
+        } else if (ph === 'exiting') {
+          metaEl.textContent = `EXITING... • BANK $${this.taxi.cash}`;
+        } else {
+          metaEl.textContent = `BANK $${this.taxi.cash} • STOP IN RING • ×${this.taxi.combo}`;
+        }
       }
     }
 
@@ -10797,8 +11407,8 @@ class ApexHorizonGame {
   }
 
   _computeSunScreenParams() {
-    const sunWorld = this.camera.position.clone().addScaledVector(this.env.sunDir, 1500);
-    const proj = sunWorld.project(this.camera);
+    this._sunV3.copy(this.camera.position).addScaledVector(this.env.sunDir, 1500);
+    const proj = this._sunV3.project(this.camera);
     const inFront = proj.z < 1.0 && this.env.sunDir.y > 0.0;
     const sx = proj.x * 0.5 + 0.5;
     const sy = proj.y * 0.5 + 0.5;
@@ -10808,11 +11418,10 @@ class ApexHorizonGame {
       : 0;
     const sunVis = (this.env.dayFactor * 0.65 + this.env.sunsetFactor * 1.25) * edgeFade * (this.physics.inTunnel ? 0 : 1);
     const godRayStrength = (this.env.dayFactor * 0.38 + this.env.sunsetFactor * 0.64) * edgeFade * (this.physics.inTunnel ? 0 : 1);
-    return {
-      sunScreen: new THREE.Vector2(sx, sy),
-      sunFlareVis: THREE.MathUtils.clamp(sunVis, 0, 1),
-      godRayStrength: THREE.MathUtils.clamp(godRayStrength, 0, 0.75),
-    };
+    this._sunV2.set(sx, sy);
+    this._sunParams.sunFlareVis = THREE.MathUtils.clamp(sunVis, 0, 1);
+    this._sunParams.godRayStrength = THREE.MathUtils.clamp(godRayStrength, 0, 0.75);
+    return this._sunParams;
   }
 
   _loop(now) {
@@ -10823,7 +11432,9 @@ class ApexHorizonGame {
 
     if (!this.paused) {
       this.elapsed += dt;
-      const input = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
+      const rawInput = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
+      const inTaxiDoorSeq = Boolean(this.taxi && this.taxi.isDoorSequenceActive());
+      const input = inTaxiDoorSeq ? { steer: 0, gas: false, brake: false, nitro: false } : rawInput;
       const darkness = Math.min(1, this.env.nightFactor + this.env.sunsetFactor * 0.5);
 
       if (this.started && this._debugFreezeFramesLeft === 0) {
@@ -10861,6 +11472,9 @@ class ApexHorizonGame {
           entry.car.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 12));
         }
       }
+
+      // Sync hinged passenger door for TAXI boarding / drop-off animation
+      this.supercar.setPassengerDoorOpen(this.taxi && this.taxi.active ? this.taxi.doorOpen : 0);
 
       // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, nitro flames)
       this.supercar.updateVisuals(dt, {

@@ -523,6 +523,53 @@ export class HyperSupercar {
     hoodVent.position.set(0, 0.65, -1.42);
     hoodVent.rotation.x = 0.18;
     this.chassis.add(hoodVent);
+
+    // Hinged passenger-side (+X) dihedral supercar door (shown smoothly during TAXI boarding & drop-off)
+    this.passengerDoorPivot = null;
+    this.doorRecessMesh = null;
+    if (!this.isAI) {
+      // Dark cabin entry recess revealed only while door swings open
+      this.doorRecessMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.48, 1.08), darkRecessMat);
+      this.doorRecessMesh.position.set(0.84, 0.56, -0.10);
+      this.doorRecessMesh.visible = false;
+      this.chassis.add(this.doorRecessMesh);
+
+      const pivot = new THREE.Group();
+      pivot.position.set(0.91, 0.56, -0.68);
+
+      // Sculpted painted outer door blade
+      const doorOuter = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.42, 1.16), this.paintMaterial);
+      doorOuter.position.set(0.01, -0.02, 0.58);
+      doorOuter.castShadow = true;
+      pivot.add(doorOuter);
+
+      // Lower carbon-fiber aero sill trim
+      const doorSill = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.08, 1.14), this.carbonMaterial);
+      doorSill.position.set(0.015, -0.22, 0.58);
+      pivot.add(doorSill);
+
+      // Interior dark leather door card + subtle gold ambient accent strip
+      const doorInner = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.36, 1.04), darkRecessMat);
+      doorInner.position.set(-0.035, -0.01, 0.56);
+      pivot.add(doorInner);
+
+      const doorAccent = new THREE.Mesh(
+        new THREE.BoxGeometry(0.015, 0.025, 0.78),
+        new THREE.MeshStandardMaterial({ color: 0xffd26a, emissive: 0xffb838, emissiveIntensity: 1.4 })
+      );
+      doorAccent.position.set(-0.056, 0.06, 0.56);
+      pivot.add(doorAccent);
+
+      // Frameless tinted side window glass
+      const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.30, 0.88), this.glassMaterial);
+      doorGlass.position.set(-0.08, 0.29, 0.52);
+      doorGlass.rotation.z = 0.44;
+      pivot.add(doorGlass);
+
+      pivot.visible = false;
+      this.chassis.add(pivot);
+      this.passengerDoorPivot = pivot;
+    }
   }
 
   _buildCockpitAndInterior() {
@@ -820,6 +867,21 @@ export class HyperSupercar {
 
   triggerBackfire(strength = 1.0) {
     this.backfireTimer = Math.max(this.backfireTimer, 0.11 * strength);
+  }
+
+  setPassengerDoorOpen(openFrac = 0) {
+    if (!this.passengerDoorPivot) return;
+    const clamped = THREE.MathUtils.clamp(openFrac, 0, 1);
+    const ease = clamped * clamped * (3 - 2 * clamped);
+    const isVisible = ease > 0.004;
+    this.passengerDoorPivot.visible = isVisible;
+    if (this.doorRecessMesh) this.doorRecessMesh.visible = isVisible;
+    if (isVisible) {
+      // Smooth dihedral butterfly swing outward (+X) and upward (+Y)
+      this.passengerDoorPivot.rotation.y = ease * 0.96;
+      this.passengerDoorPivot.rotation.z = ease * 0.42;
+      this.passengerDoorPivot.rotation.x = -ease * 0.14;
+    }
   }
 
   updateVisuals(dt, state) {
