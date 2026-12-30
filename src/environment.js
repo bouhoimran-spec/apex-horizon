@@ -1538,7 +1538,7 @@ export class CoastalEnvironment {
     const rainMat = new THREE.LineBasicMaterial({
       color: 0xc2dfff,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.35,
       depthWrite: false,
     });
     this.rainLines = new THREE.LineSegments(rainGeo, rainMat);

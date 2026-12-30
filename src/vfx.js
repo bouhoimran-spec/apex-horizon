@@ -653,6 +653,33 @@ export class RacingVFXSystem {
     m.visible = true;
   }
 
+  clearTransient() {
+    if (this.slipStreaks) {
+      for (let i = 0; i < this.slipStreaks.length; i++) {
+        this.slipStreaks[i].mesh.visible = false;
+      }
+    }
+    for (let i = 0; i < this.smokeParticles.length; i++) {
+      this.smokeParticles[i].age = 99;
+      this.smokeParticles[i].sprite.visible = false;
+    }
+    for (let i = 0; i < this.sprayParticles.length; i++) {
+      this.sprayParticles[i].age = 99;
+      this.sprayParticles[i].sprite.visible = false;
+    }
+    for (let i = 0; i < this.sparks.length; i++) {
+      this.sparks[i].age = 99;
+      this.sparks[i].mesh.visible = false;
+    }
+    for (let i = 0; i < this.skidMeshes.length; i++) {
+      this.skidMeshes[i].visible = false;
+    }
+    this.smokeEmitAccum = 0;
+    this.sprayEmitAccum = 0;
+    this.rivalSprayAccum = 0;
+    this.skidEmitAccum = 0;
+  }
+
   update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night', slipstreamStrength = 0) {
     if (!this._v1) {
       this._v1 = new THREE.Vector3();

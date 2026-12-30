@@ -465,6 +465,61 @@ export class RacingAudioEngine {
     });
   }
 
+  triggerBoostPad() {
+    if (!this.started || !this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    // Rising hyper-turbine sweep
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.26);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2400, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.30);
+    osc.connect(lp).connect(g).connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.32);
+  }
+
+  triggerNearMiss() {
+    if (!this.started || !this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    // Crisp Doppler wind-whip + high chime
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1900, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + 0.16);
+      bp.Q.value = 2.8;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.15, now + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      src.connect(bp).connect(g).connect(this.dryBus);
+      src.start(now);
+      src.stop(now + 0.20);
+    }
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1046.5, now);
+    osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.11);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(0.06, now + 0.01);
+    og.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+    osc.connect(og).connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.20);
+  }
+
   update(dt, state) {
     if (!this.started || !this.ctx) return;
     const now = this.ctx.currentTime;

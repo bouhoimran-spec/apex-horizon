@@ -108,6 +108,9 @@ export class VehiclePhysics {
     this.trackU = wrappedU;
     this.lastTrackU = wrappedU;
     this.speedKmh = Math.abs(speedMs) * 3.6;
+    this.nitroActive = false;
+    this.boostPadTimer = 0;
+    this.boostPadCooldown = 0;
     this.wasOnRamp = false;
     this.lastRampSlope = 0;
     this.lastTrackSample = this.track.sampleAtPosition(this.pos, this.trackU);
@@ -201,39 +204,67 @@ export class VehiclePhysics {
     this.inTunnel = sample.inTunnel;
     this.onCurb = sample.onCurb && this.grounded;
 
-    // Longitudinal acceleration / braking / aero drag / slope gravity
-    const maxSpeedMs = this.nitroActive ? 114.0 : 99.5; // ~410 km/h Nitro, ~358 km/h top
+    // Glowing Lane Boost Pad detection (instant speed surge + N2O refill!)
+    if (this.boostPadTimer === undefined) {
+      this.boostPadTimer = 0;
+      this.boostPadCooldown = 0;
+    }
+    if (this.boostPadTimer > 0) this.boostPadTimer = Math.max(0, this.boostPadTimer - clampedDt);
+    if (this.boostPadCooldown > 0) this.boostPadCooldown = Math.max(0, this.boostPadCooldown - clampedDt);
+    if (this.grounded && this.boostPadCooldown <= 0 && this.track.boostPads) {
+      const totalLen = this.track.totalLength;
+      for (let i = 0; i < this.track.boostPads.length; i++) {
+        const pad = this.track.boostPads[i];
+        let duPad = this.trackU - pad.u;
+        if (duPad > 0.5) duPad -= 1;
+        if (duPad < -0.5) duPad += 1;
+        if (Math.abs(duPad * totalLen) < pad.length * 0.55 && Math.abs(sample.lateral - pad.lat) < pad.width * 0.72) {
+          this.boostPadTimer = 1.35;
+          this.boostPadCooldown = 1.1;
+          this.forwardSpeed = Math.min(99.0, Math.max(this.forwardSpeed + 14.0, 74.0));
+          this.nitro = Math.min(1.0, this.nitro + 0.28);
+          this.car.triggerBackfire(1.2);
+          if (this.cb.onBoostPad) this.cb.onBoostPad(pad);
+          break;
+        }
+      }
+    }
+
+    // Punchy Arcade-Sim Acceleration (291 km/h cruise -> 340 km/h N2O -> 356 km/h Boost Pad!)
+    const padBoost = this.boostPadTimer > 0 ? 4.5 : 0;
+    const maxSpeedMs = (this.nitroActive ? 94.5 : 80.8) + padBoost;
     const speedRatio = Math.min(1, Math.abs(this.forwardSpeed) / maxSpeedMs);
     let longAccel = 0;
 
     if (this.grounded) {
       if (throttle > 0) {
-        const engineForce = (34.0 * (1.0 - speedRatio * 0.62) + (this.nitroActive ? 26.0 : 0));
+        const engineForce = (44.0 * (1.0 - speedRatio * 0.54) + (this.nitroActive ? 30.0 : 0) + (this.boostPadTimer > 0 ? 18.0 : 0));
         longAccel += engineForce;
-      } else if (this.nitroActive) {
-        longAccel += 28.0;
+      } else if (this.nitroActive || this.boostPadTimer > 0) {
+        longAccel += 30.0;
       }
 
       if (braking > 0) {
         if (this.forwardSpeed > 2.2) {
-          longAccel -= 44.0; // Carbon-ceramic brakes
+          longAccel -= 48.0; // Carbon-ceramic brakes
         } else {
           longAccel -= 16.0; // Reverse
         }
       }
 
       // Natural engine braking & aerodynamic drag
-      const drag = 0.0024 * this.forwardSpeed * Math.abs(this.forwardSpeed) + 0.14 * this.forwardSpeed;
+      const drag = 0.0022 * this.forwardSpeed * Math.abs(this.forwardSpeed) + 0.12 * this.forwardSpeed;
       longAccel -= drag;
 
       // Track slope gravity component along heading
       const slopeY = sample.frame.tangent.y * (fwdX * sample.frame.tangent.x + fwdZ * sample.frame.tangent.z);
-      longAccel -= slopeY * 14.0;
+      longAccel -= slopeY * 12.0;
     } else {
       longAccel -= 0.0008 * this.forwardSpeed * Math.abs(this.forwardSpeed);
     }
 
     this.forwardSpeed += longAccel * clampedDt;
+    if (!Number.isFinite(this.forwardSpeed)) this.forwardSpeed = 0;
     this.forwardSpeed = Math.max(-24, Math.min(maxSpeedMs, this.forwardSpeed));
 
     // Steering & Progressive Grip-to-Drift Lateral Dynamics
@@ -507,9 +538,18 @@ export class PoliceChaseManager {
     this.roadblockCooldown = 14;
 
     this.nearestDist = 999;
+    this.behindDistM = 999;
     this.nearestApproachSpeed = 0;
     this.proximityDanger = 0; // 0..1 ramps up as interceptors close within 38m
-    this.maxUnits = 4;
+    this.maxUnits = 3; // Max 1 at 1★-2★, 2 at 3★-4★, 3 max at 5★ (strictly pursuing from behind!)
+
+    // Scratch pool (zero per-frame allocations in CHASE mode!)
+    this._cFwd = new THREE.Vector3();
+    this._cRight = new THREE.Vector3();
+    this._cNegFwd = new THREE.Vector3();
+    this._cRotMat = new THREE.Matrix4();
+    this._cVel = new THREE.Vector3();
+    this._cToP = new THREE.Vector3();
 
     // 4 high-intensity wide-radius dynamic PointLights reflecting vivid red/blue police strobes across wet asphalt & skyscrapers!
     this.sirenLightPool = [
@@ -531,7 +571,6 @@ export class PoliceChaseManager {
 
   _initUnits() {
     for (let i = 0; i < this.maxUnits; i++) {
-      // PointLights are handled by our smart 2-light proximity pool so shader light count stays fixed
       const model = new PoliceInterceptor(false);
       model.root.visible = false;
       this.scene.add(model.root);
@@ -539,15 +578,15 @@ export class PoliceChaseManager {
         id: i,
         model,
         active: false,
-        role: i % 2 === 0 ? 'pursuer' : 'blocker',
+        role: 'pursuer',
         u: 0,
         lateral: 0,
-        speed: 55,
+        speed: 45,
         targetLateral: 0,
         steerVisual: 0,
         pos: new THREE.Vector3(),
         stunTimer: 0,
-        flankSide: i % 2 === 0 ? -1 : 1,
+        flankSide: i === 0 ? -1 : (i === 1 ? 1 : 0),
       });
     }
   }
@@ -569,7 +608,9 @@ export class PoliceChaseManager {
     this.speedingPursuit = false;
     this.speedingTimer = 0;
     this.evadeTimer = 0;
-    this.roadblockCooldown = 16;
+    this.nearestDist = 999;
+    this.behindDistM = 999;
+    this.proximityDanger = 0;
     this._clearRoadblock();
 
     for (const pl of this.sirenLightPool) pl.intensity = 0;
@@ -581,10 +622,9 @@ export class PoliceChaseManager {
     }
 
     if (this.active) {
-      // Spawn 2 aggressive Interceptors immediately (one closing behind, one ahead to weave/block!)
+      // Heat 1★-2★: spawn strictly 1 Interceptor chasing FROM BEHIND (never crowding ahead!)
       const len = this.track.totalLength;
-      this._spawnUnit(0, playerU - 42 / len, -3.4, 62);
-      this._spawnUnit(1, playerU + 88 / len, 3.4, 48);
+      this._spawnUnit(0, playerU - 42 / len, -2.6, 36);
     }
   }
 
@@ -663,10 +703,12 @@ export class PoliceChaseManager {
   }
 
   update(dt, player, enableExtraLights = true) {
-    // Strictly NO police in Pure Racing (RACE) mode!
+    // Strictly NO police outside CHASE mode!
     if (!this.active) {
       this.nearestDist = 999;
+      this.behindDistM = 999;
       this.nearestApproachSpeed = 0;
+      this.proximityDanger = 0;
       for (const pl of this.sirenLightPool) pl.intensity = 0;
       return;
     }
@@ -674,9 +716,9 @@ export class PoliceChaseManager {
     const clampedDt = Math.min(dt, 0.04);
     this.aiClock += clampedDt;
 
-    // Escalate Wanted Level 1★ -> 5★ with speed, pursuit duration & takedowns
+    // Escalate Wanted Level 1★ -> 5★ smoothly during active pursuit
     if (!this.busted) {
-      const speedHeat = player.speedKmh > 150 ? 0.095 : (player.speedKmh > 80 ? 0.052 : 0.025);
+      const speedHeat = player.speedKmh > 160 ? 0.072 : (player.speedKmh > 80 ? 0.042 : 0.02);
       this.heatProgress = Math.min(5.0, this.heatProgress + clampedDt * speedHeat);
       const nextWanted = Math.max(1, Math.min(5, Math.floor(this.heatProgress)));
       if (nextWanted !== this.wantedLevel) {
@@ -685,61 +727,26 @@ export class PoliceChaseManager {
       }
     }
 
-    // Active Interceptor count scales from 2 (1★) -> 3 (2★-3★) -> 4 (4★-5★)
-    const desiredUnits = Math.min(this.maxUnits, this.wantedLevel >= 4 ? 4 : (this.wantedLevel >= 2 ? 3 : 2));
+    // Strict Fair Unit Cap: max 1 at 1★-2★, 2 at 3★-4★, 3 max at 5★ — ALL pursuing strictly FROM BEHIND!
+    const desiredUnits = Math.min(this.maxUnits, this.wantedLevel >= 5 ? 3 : (this.wantedLevel >= 3 ? 2 : 1));
     const totalLen = this.track.totalLength;
-    for (let i = 0; i < desiredUnits; i++) {
-      if (!this.units[i].active) {
-        const offsetM = i % 2 === 0 ? -(52 + i * 16) : (95 + i * 24);
-        const startSpd = i % 2 === 0
-          ? Math.max(62, player.forwardSpeed + 22)
-          : Math.max(42, player.forwardSpeed - 8);
-        this._spawnUnit(i, player.trackU + offsetM / totalLen, (i % 2 === 0 ? -1 : 1) * 4.0, startSpd);
+    for (let i = 0; i < this.maxUnits; i++) {
+      if (i < desiredUnits) {
+        if (!this.units[i].active) {
+          const offsetM = -(46 + i * 32); // Strictly behind player!
+          const startSpd = Math.max(46, Math.min(82, player.forwardSpeed + 8));
+          const lat = i === 0 ? -2.8 : (i === 1 ? 2.8 : 0.0);
+          this._spawnUnit(i, player.trackU + offsetM / totalLen, lat, startSpd);
+        }
+      } else if (this.units[i].active) {
+        this.units[i].active = false;
+        this.units[i].model.root.visible = false;
       }
-    }
-
-    // Roadblocks at Wanted Level 3★+
-    this.roadblockCooldown -= clampedDt;
-    if (this.wantedLevel >= 3 && !this.roadblock && this.roadblockCooldown <= 0 && player.speedKmh > 80) {
-      this._spawnRoadblockAhead(player.trackU);
-      this.roadblockCooldown = 24;
     }
 
     const lightCandidates = [];
-
-    if (this.roadblock) {
-      for (const rc of this.roadblock.cars) {
-        rc.cop.updateSirens(clampedDt, 0, false, 0);
-        const dist = player.pos.distanceTo(rc.pos);
-        lightCandidates.push({ dist, pos: rc.pos, hex: rc.cop.currentSirenHex, strength: rc.cop.currentSirenStrength });
-
-        // Strict solid collision with stationary roadblock interceptors
-        if (dist < 3.65) {
-          const push = new THREE.Vector3().subVectors(player.pos, rc.pos).setY(0);
-          const pLen = push.length() || 0.01;
-          push.divideScalar(pLen);
-          player.pos.addScaledVector(push, 3.65 - dist);
-          player.forwardSpeed *= 0.56;
-          player.lateralSpeed += push.x * 7.0;
-          if (this.cb.onPoliceCollision) this.cb.onPoliceCollision(player.pos, true);
-        }
-      }
-      let duRB = this.roadblock.u - player.trackU;
-      if (duRB > 0.5) duRB -= 1;
-      if (duRB < -0.5) duRB += 1;
-      if (duRB < -0.03) {
-        if (!this.roadblock.passed) {
-          this.roadblock.passed = true;
-          player.totalScore += 350;
-          player.nitro = Math.min(1, player.nitro + 0.22);
-          if (this.cb.onRoadblockEvaded) this.cb.onRoadblockEvaded();
-        }
-        this._clearRoadblock();
-      }
-    }
-
-    // Update each active AI Police Interceptor on the unified track spline
     let nearestDist = 999;
+    let nearestBehind = 999;
     let nearestApproach = 0;
     let closeCopCount = 0;
     const playerLat = player.lastTrackSample ? player.lastTrackSample.lateral : 0;
@@ -748,21 +755,18 @@ export class PoliceChaseManager {
       const unit = this.units[i];
       if (!unit.active) continue;
 
-      // Signed distance along spline from cop to player (+ means player is ahead of cop)
+      // Signed distance along spline from cop to player (+ means player is ahead of cop, cop is BEHIND)
       let du = player.trackU - unit.u;
       if (du > 0.5) du -= 1;
       if (du < -0.5) du += 1;
       const distAlong = du * totalLen;
 
-      // In Chase mode, relentlessly respawn units that fall too far behind/ahead; in Solo speeding pursuit, allow evasion!
-      if (distAlong > 240 || distAlong < -210) {
-        if (this.active) {
-          const respawnAhead = i % 2 === 1 && player.forwardSpeed > 35;
-          const offsetM = respawnAhead ? (115 + i * 18) : -(58 + i * 14);
-          const spd = respawnAhead ? Math.max(40, player.forwardSpeed - 10) : Math.max(66, player.forwardSpeed + 26);
-          this._spawnUnit(i, player.trackU + offsetM / totalLen, (i % 2 === 0 ? -4.2 : 4.2), spd);
-          continue;
-        }
+      // Keep cruisers pursuing FROM BEHIND (never crowd ahead; smoothly reposition behind if player drops far away)
+      if (distAlong > 265) {
+        const offsetM = -(78 + i * 26);
+        const spd = Math.max(54, Math.min(86, player.forwardSpeed + 4));
+        this._spawnUnit(i, player.trackU + offsetM / totalLen, unit.flankSide * 3.0, spd);
+        continue;
       }
 
       if (unit.stunTimer > 0) {
@@ -770,49 +774,38 @@ export class PoliceChaseManager {
         unit.speed *= Math.pow(0.24, clampedDt);
       } else {
         const playerSpd = Math.max(0, player.forwardSpeed);
-        const heatMult = 1.0 + (this.wantedLevel - 1) * 0.08;
-        const maxCopSpd = this.wantedLevel >= 4 ? 128 : 118;
-        let desiredSpeed = Math.max(44, playerSpd + (7 + this.wantedLevel * 3.4));
+        // Fair, escapable pacing: skilled N2O + Boost Pad driving opens real distance!
+        const maxCopSpd = 82.0 + this.wantedLevel * 2.4; // 84.4..94.0 m/s (~304..338 km/h max)
+        let desiredSpeed;
 
-        if (distAlong > 18) {
-          // Aggressive catch-up surge escalating sharply across 1★-5★ heat levels
-          desiredSpeed = Math.min(maxCopSpd, Math.max(66, playerSpd + (26 + this.wantedLevel * 4.2)));
-        } else if (distAlong > 0) {
-          // Pull right alongside & push into coordinated pincer/box-in formation
-          desiredSpeed = Math.min(maxCopSpd - 4, Math.max(46, playerSpd + (8 + this.wantedLevel * 2.2)));
-        } else if (distAlong > -18) {
-          // Front rolling blocker pacing ahead & weaving aggressively at Heat 2★+
-          desiredSpeed = Math.max(24, playerSpd - (this.wantedLevel >= 3 ? 2.5 : 4.5));
+        if (distAlong < 4) {
+          // Never crowd in front of player: smoothly drop right back to rear-bumper pursuit!
+          desiredSpeed = Math.max(22, playerSpd - 12);
+        } else if (distAlong > 55) {
+          // Closing from medium/far behind at fair pursuit speed
+          desiredSpeed = Math.min(maxCopSpd, Math.max(52, playerSpd + 6 + this.wantedLevel * 1.4));
+        } else if (distAlong > 14) {
+          // Intense rear-mirror tailing right behind the player
+          desiredSpeed = Math.min(maxCopSpd - 2, Math.max(40, playerSpd + 3.5 + this.wantedLevel * 0.9));
         } else {
-          // Well ahead: slow down to set rolling roadblock trap
-          desiredSpeed = Math.max(28, playerSpd - 14);
+          // Close tailing / flank pressure without unfair rubber-band teleporting
+          desiredSpeed = Math.min(maxCopSpd - 4, Math.max(28, playerSpd + 1.5));
         }
 
-        const accelRate = (desiredSpeed > unit.speed ? 4.0 : 4.8) * heatMult;
+        const accelRate = desiredSpeed > unit.speed ? 3.2 : 4.6;
         unit.speed += (desiredSpeed - unit.speed) * Math.min(1, clampedDt * accelRate);
 
-        // Escalating Tactical Steering: 1★ tailing -> 2★ rolling weave -> 3★+ pincer flank -> 4★-5★ coordinated box-in PIT!
-        if (distAlong < -4 && distAlong > -68) {
-          const weaveFreq = 2.4 + this.wantedLevel * 0.35;
-          const weaveAmp = this.wantedLevel >= 3 ? 2.6 : 1.9;
-          const weave = Math.sin(this.aiClock * weaveFreq + i * 2.1) * weaveAmp;
-          unit.targetLateral = THREE.MathUtils.clamp(playerLat + weave, -9.0, 9.0);
-        } else if (Math.abs(distAlong) <= 12) {
-          // Coordinated left/right box-in & PIT maneuver pressure tighter at high heat
-          const boxOffset = this.wantedLevel >= 4 ? 1.55 : 1.95;
-          unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * boxOffset, -9.2, 9.2);
-        } else {
-          // Closing from behind: flank both left & right lanes
-          unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * (this.wantedLevel >= 3 ? 2.3 : 3.0), -9.0, 9.0);
-        }
+        // Clean rear pursuit flanking (stagger left/right lanes behind player)
+        const flankSpread = this.wantedLevel >= 3 ? 2.4 : 2.9;
+        unit.targetLateral = THREE.MathUtils.clamp(playerLat + unit.flankSide * flankSpread, -8.8, 8.8);
       }
 
       // Advance along unified spline
       unit.u = (((unit.u + (unit.speed * clampedDt) / totalLen) % 1) + 1) % 1;
       const latDelta = unit.targetLateral - unit.lateral;
-      const latStep = latDelta * Math.min(1, clampedDt * (3.4 + this.wantedLevel * 0.25));
-      unit.lateral = THREE.MathUtils.clamp(unit.lateral + latStep, -9.6, 9.6);
-      unit.steerVisual = THREE.MathUtils.clamp(-latDelta * 0.08, -0.45, 0.45);
+      const latStep = latDelta * Math.min(1, clampedDt * 3.2);
+      unit.lateral = THREE.MathUtils.clamp(unit.lateral + latStep, -9.4, 9.4);
+      unit.steerVisual = THREE.MathUtils.clamp(-latDelta * 0.08, -0.42, 0.42);
 
       const sUnit = unit.u * totalLen;
       const f = this.track.getFrameAtU(unit.u);
@@ -822,24 +815,27 @@ export class PoliceChaseManager {
       unit.pos.copy(surfacePt);
       unit.model.root.position.copy(surfacePt);
 
-      // Align interceptor cleanly to 3D road slope, banking & subtle lane-change yaw
-      const laneYaw = THREE.MathUtils.clamp(-latStep / Math.max(0.25, unit.speed * clampedDt), -0.22, 0.22);
-      const fwd = f.tangent.clone().addScaledVector(f.right, -laneYaw).normalize();
+      // Zero-allocation 3D slope & banking alignment
+      const laneYaw = THREE.MathUtils.clamp(-latStep / Math.max(0.25, unit.speed * clampedDt), -0.20, 0.20);
+      const fwd = this._cFwd.copy(f.tangent).addScaledVector(f.right, -laneYaw).normalize();
       fwd.addScaledVector(surfaceNorm, -fwd.dot(surfaceNorm)).normalize();
-      const right = new THREE.Vector3().crossVectors(fwd, surfaceNorm).normalize();
-      const rotMat = new THREE.Matrix4().makeBasis(right, surfaceNorm, fwd.clone().negate());
-      unit.model.root.quaternion.setFromRotationMatrix(rotMat);
+      const right = this._cRight.crossVectors(fwd, surfaceNorm).normalize();
+      this._cNegFwd.copy(fwd).negate();
+      this._cRotMat.makeBasis(right, surfaceNorm, this._cNegFwd);
+      unit.model.root.quaternion.setFromRotationMatrix(this._cRotMat);
 
       const dist = player.pos.distanceTo(unit.pos);
+      if (distAlong > -6 && Math.max(0, distAlong) < nearestBehind) {
+        nearestBehind = Math.max(0, distAlong);
+      }
       if (dist < nearestDist) {
         nearestDist = dist;
-        const copVel = f.tangent.clone().multiplyScalar(unit.speed);
-        const relVel = copVel.sub(player.vel);
-        const toPlayer = new THREE.Vector3().subVectors(player.pos, unit.pos).normalize();
-        nearestApproach = relVel.dot(toPlayer);
+        this._cVel.copy(f.tangent).multiplyScalar(unit.speed).sub(player.vel);
+        this._cToP.subVectors(player.pos, unit.pos).normalize();
+        nearestApproach = this._cVel.dot(this._cToP);
       }
 
-      if (dist < 13.5) closeCopCount++;
+      if (dist < 13.0) closeCopCount++;
 
       unit.model.updateSirens(clampedDt, unit.speed, false, unit.steerVisual);
       lightCandidates.push({
@@ -861,31 +857,24 @@ export class PoliceChaseManager {
         const penLat = minLat - absLat;
 
         if (penLat <= penAlong) {
-          // Side-to-side slam or PIT maneuver
           const pushSign = latDiff >= 0 ? 1 : -1;
           player.pos.addScaledVector(f.right, pushSign * penLat * 0.72);
-          unit.lateral = THREE.MathUtils.clamp(unit.lateral - pushSign * (penLat * 0.55 + 0.65), -9.6, 9.6);
-
-          // PIT maneuver yaw kick + lateral impulse
-          player.lateralSpeed += pushSign * 7.2;
-          player.yawRate += pushSign * 0.45;
+          unit.lateral = THREE.MathUtils.clamp(unit.lateral - pushSign * (penLat * 0.55 + 0.65), -9.4, 9.4);
+          player.lateralSpeed += pushSign * 6.0;
+          player.yawRate += pushSign * 0.35;
         } else {
-          // Front/rear bumper collision
           const alongSign = distAlong >= 0 ? 1 : -1;
           player.pos.addScaledVector(f.tangent, alongSign * penAlong * 0.68);
           unit.u = (((unit.u - (alongSign * penAlong * 0.45) / totalLen) % 1) + 1) % 1;
           if (alongSign < 0) {
-            // Player rear-ended a blocking cop
-            player.forwardSpeed *= 0.76;
-            unit.speed = Math.min(115, unit.speed + 12);
+            player.forwardSpeed *= 0.80;
+            unit.speed = Math.min(92, unit.speed + 8);
           } else {
-            // Cop rammed player from behind
-            player.forwardSpeed = Math.min(112, player.forwardSpeed + 6);
-            unit.speed *= 0.84;
+            player.forwardSpeed = Math.min(96, player.forwardSpeed + 5);
+            unit.speed *= 0.82;
           }
         }
 
-        // High-speed Nitro / aggressive slam triggers a POLICE TAKEDOWN!
         if (player.speedKmh > 130 && unit.stunTimer <= 0 && (player.nitroActive || Math.abs(player.lateralSpeed) > 5.0 || penLat < 0.7)) {
           unit.stunTimer = 4.2;
           unit.speed *= 0.28;
@@ -895,60 +884,42 @@ export class PoliceChaseManager {
           player.nitro = Math.min(1, player.nitro + 0.35);
           if (this.cb.onTakedown) this.cb.onTakedown(this.takedowns, unit.pos);
         } else {
-          player.forwardSpeed *= 0.90;
+          player.forwardSpeed *= 0.92;
           if (this.cb.onPoliceCollision) this.cb.onPoliceCollision(unit.pos, false);
         }
       }
     }
 
-    // Assign 4 high-intensity dynamic PointLights to nearest interceptors (casts vivid red/blue strobes across wet asphalt & nearby skyscrapers!)
+    // Assign 4 high-intensity wide-radius dynamic PointLights to reflect vivid red/blue strobes on wet asphalt & buildings!
     lightCandidates.sort((a, b) => a.dist - b.dist);
     for (let k = 0; k < this.sirenLightPool.length; k++) {
       const pl = this.sirenLightPool[k];
-      const cand = lightCandidates[k];
-      if (enableExtraLights && cand && cand.dist < 135) {
-        pl.position.set(cand.pos.x, cand.pos.y + 2.6, cand.pos.z);
-        pl.color.setHex(cand.hex);
-        pl.intensity = (k < 2 ? 84 : 62) * cand.strength;
+      const cand = lightCandidates[k % Math.max(1, lightCandidates.length)];
+      if (enableExtraLights && cand && cand.dist < 145 && k < lightCandidates.length * 2) {
+        const altSide = k >= lightCandidates.length ? 1.0 : -1.0;
+        pl.position.set(cand.pos.x + altSide * 1.4, cand.pos.y + 2.6, cand.pos.z);
+        pl.color.setHex(k % 2 === 0 ? cand.hex : (cand.hex === 0xff1428 ? 0x1478ff : 0xff1428));
+        pl.intensity = (k < 2 ? 86 : 58) * cand.strength;
       } else {
         pl.intensity = 0;
       }
     }
 
     this.nearestDist = nearestDist;
+    this.behindDistM = nearestBehind < 900 ? nearestBehind : nearestDist;
     this.nearestApproachSpeed = nearestApproach;
     this.proximityDanger = THREE.MathUtils.clamp(1.0 - (nearestDist - 8.0) / 34.0, 0, 1);
 
-    // Solo mode speeding pursuit evasion check
-    if (!this.active && this.speedingPursuit) {
-      if (nearestDist > 300) {
-        this.evadeTimer += clampedDt;
-        if (this.evadeTimer > 4.5) {
-          this.speedingPursuit = false;
-          this.wantedLevel = 0;
-          this.heatProgress = 0;
-          for (const unit of this.units) {
-            unit.active = false;
-            unit.model.root.visible = false;
-          }
-          for (const pl of this.sirenLightPool) pl.intensity = 0;
-          if (this.cb.onPursuitEvaded) this.cb.onPursuitEvaded();
-        }
-      } else {
-        this.evadeTimer = 0;
-      }
-    }
-
-    // Bust meter logic: climbs only when pinned slow right next to a cop
+    // Bust meter climbs only when pinned slow right beside a cruiser; clears quickly when accelerating away
     if (!this.busted) {
       if (closeCopCount > 0 && player.speedKmh < 24) {
-        this.bustProgress = Math.min(1, this.bustProgress + clampedDt * 0.34);
+        this.bustProgress = Math.min(1, this.bustProgress + clampedDt * 0.30);
         if (this.bustProgress >= 1) {
           this.busted = true;
           if (this.cb.onBusted) this.cb.onBusted();
         }
       } else {
-        this.bustProgress = Math.max(0, this.bustProgress - clampedDt * 0.45);
+        this.bustProgress = Math.max(0, this.bustProgress - clampedDt * 0.55);
       }
     }
   }
@@ -1233,27 +1204,29 @@ export class RaceManager {
       const turnDot = THREE.MathUtils.clamp(fNow.tangent.dot(fAhead.tangent), 0, 1);
       const cornerFactor = THREE.MathUtils.clamp((1 - turnDot) * 14.0, 0, 1);
 
-      // Base racing speed (~255-335 km/h on straights, braking smoothly to ~205 km/h in sweepers)
-      let targetSpeed = (94.0 - cornerFactor * 30.0) * r.skill;
+      // Fair, competitive racing speed (~245-272 km/h on straights vs player 291/340 km/h) so average players fight for 1st-3rd!
+      let targetSpeed = (74.5 - cornerFactor * 24.0) * r.skill;
 
-      // Smart persistent pack rubber-banding so all 5 rivals stay active and competitive around the player
+      // Smooth fair rubber-banding: ease AI throttle smoothly when >120m ahead; gentle catch-up if far behind
       const gapM = (playerProgress - r.progress) * totalLen;
       if (!this.finished) {
-        if (gapM > 40) {
-          targetSpeed = Math.min(112, targetSpeed + Math.min(24, (gapM - 40) * 0.19));
-        } else if (gapM < -75) {
-          targetSpeed = Math.max(52, targetSpeed - Math.min(18, (-gapM - 75) * 0.13));
+        if (gapM < -120) {
+          targetSpeed *= 0.76;
+        } else if (gapM < -55) {
+          targetSpeed = Math.max(48, targetSpeed - Math.min(10, (-gapM - 55) * 0.13));
+        } else if (gapM > 65) {
+          targetSpeed = Math.min(86, targetSpeed + Math.min(11, (gapM - 65) * 0.12));
         }
       }
 
-      // Rival N2O burst on long open straights when chasing
-      r.nitroActive = !this.finished && cornerFactor < 0.08 && gapM > 28 && r.speed > 55 && Math.sin(this.aiClock * 0.9 + r.phaseSeed) > 0.35;
-      if (r.nitroActive) targetSpeed += 10.5;
+      // Rival N2O burst on long open straights only when trailing well behind player
+      r.nitroActive = !this.finished && cornerFactor < 0.08 && gapM > 45 && r.speed > 52 && Math.sin(this.aiClock * 0.9 + r.phaseSeed) > 0.45;
+      if (r.nitroActive) targetSpeed += 6.5;
 
-      const accel = targetSpeed > r.speed ? 22.0 : 32.0;
+      const accel = targetSpeed > r.speed ? 19.5 : 30.0;
       r.braking = targetSpeed < r.speed - 4.5;
       r.speed += Math.sign(targetSpeed - r.speed) * Math.min(Math.abs(targetSpeed - r.speed), accel * clampedDt);
-      r.speed = Math.max(12, Math.min(112, r.speed));
+      r.speed = Math.max(12, Math.min(90, r.speed));
 
       // Advance along unified spline & detect rival lap completion
       const prevU = r.u;
@@ -1379,9 +1352,9 @@ export class RaceManager {
 }
 
 // Coastal Supercar TAXI Mode Manager:
-// Sleek flat glowing ground ring (height <= 0.35m, opacity <= 0.25) + minimal floating pin
-// + realistic waiting passenger on sidewalk curb + ~1.5s hinged-door boarding & ~0.95s exit sequences
-// + 30-45s distance-scaled mission countdown + live ticking fare meter + On-Time & Smooth-Drive tip bonuses!
+// Sleek thin glowing emerald/gold ground bay (height <= 0.28m, opacity <= 0.22) + crisp floating VIP badge
+// + 2 AI Rival Taxis racing to the same VIP pickup bay (FIRST PICKUP +$150)
+// + quick hinged door-open/close animation + chime SFX + 30-40s live fare meter + NO SCRATCH +$150 & FAST DELIVERY!
 const TAXI_LANDMARKS = [
   { name: 'DOWNTOWN PLAZA', u: 0.04, lat: 5.8 },
   { name: 'BAY BRIDGE', u: 0.27, lat: 5.2 },
@@ -1404,39 +1377,43 @@ export class TaxiModeManager {
     this.completedTrips = 0;
     this.timer = 34.0;
     this.timerMax = 34.0;
-    this.estFare = 280;
+    this.estFare = 320;
+    this.estTimerSec = 34;
     this.liveMeter = 0;
     this.distanceM = 0;
     this.targetLandmark = TAXI_LANDMARKS[0];
+    this.nextDropoffLandmark = TAXI_LANDMARKS[1];
     this.targetPos = new THREE.Vector3();
-    this.curbPos = new THREE.Vector3();
-    this.targetU = 0.04;
+    this.targetU = 0.068;
     this.targetLat = 5.8;
     this.tripBonus = 0;
     this.scrapeCount = 0;
     this.scrapeDebounce = 0;
     this.slowHintCooldown = 0;
+    this.firstPickupWon = true;
     this.clock = 0;
 
-    // Boarding / exit choreography state
+    // Quick door-open/close choreography state
     this.doorOpen = 0; // 0..1 synced to player supercar hinged door
     this.seqTimer = 0;
-    this.seqDuration = 1.52;
+    this.seqDuration = 1.05;
     this.seqDoorSoundFired = false;
     this.pendingPayout = null;
 
-    // Scratch vectors (zero per-frame GC allocations)
+    // 2 AI Rival Taxis racing toward the same VIP pickup bay
+    this.rivalTaxis = [];
+
+    // Scratch vectors & matrices (zero per-frame GC allocations)
     this._up = new THREE.Vector3(0, 1, 0);
-    this._doorPos = new THREE.Vector3();
-    this._seatPos = new THREE.Vector3();
-    this._exitCurbPos = new THREE.Vector3();
-    this._carRight = new THREE.Vector3();
-    this._carFwd = new THREE.Vector3();
-    this._paxTmp = new THREE.Vector3();
     this._prevPlayerPos = new THREE.Vector3();
     this._hasPrevPos = false;
+    this._rtFwd = new THREE.Vector3();
+    this._rtRight = new THREE.Vector3();
+    this._rtNegFwd = new THREE.Vector3();
+    this._rtRotMat = new THREE.Matrix4();
 
     this._buildVisuals();
+    this._initRivalTaxis();
   }
 
   _buildVisuals() {
@@ -1444,45 +1421,43 @@ export class TaxiModeManager {
     this.group.visible = false;
     this.scene.add(this.group);
 
-    // 1. Sleek Flat Glowing Ground Ring + Soft Low Vertical-Fade Rim Halo (height 0.32m <= 0.35m, opacity 0.22 <= 0.25)
+    // 1. Sleek Flat Glowing Emerald/Gold Ground Bay + Soft Low Fading Rim Halo (height 0.28m, opacity <= 0.22)
     this.ringGroup = new THREE.Group();
     this.markerColor = new THREE.Color(0x28ff86);
 
-    // Crisp outer glowing flat ground ring on road
     this.ringMat = new THREE.MeshBasicMaterial({
       color: this.markerColor.clone(),
       transparent: true,
-      opacity: 0.80,
+      opacity: 0.84,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
     });
-    const outerRing = new THREE.Mesh(new THREE.RingGeometry(3.48, 3.72, 48), this.ringMat);
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(3.45, 3.72, 48), this.ringMat);
     outerRing.rotation.x = -Math.PI * 0.5;
     outerRing.position.y = 0.06;
     this.ringGroup.add(outerRing);
 
-    // Delicate inner accent hairline ring
     this.innerRingMat = new THREE.MeshBasicMaterial({
       color: this.markerColor.clone(),
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.34,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
     });
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(2.82, 2.91, 48), this.innerRingMat);
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(2.75, 2.86, 48), this.innerRingMat);
     innerRing.rotation.x = -Math.PI * 0.5;
     innerRing.position.y = 0.055;
     this.ringGroup.add(innerRing);
 
-    // Ultra-subtle low fading rim halo (height = 0.30m, top at y = 0.33m <= 0.35m, max opacity = 0.22 <= 0.25)
+    // Ultra-subtle low fading rim halo (height = 0.26m, max opacity = 0.20)
     this.haloMat = new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: this.markerColor.clone() },
-        uMaxOpacity: { value: 0.22 },
+        uMaxOpacity: { value: 0.20 },
       },
       vertexShader: /* glsl */ `
         varying float vH;
@@ -1497,7 +1472,7 @@ export class TaxiModeManager {
         uniform float uMaxOpacity;
         varying float vH;
         void main() {
-          float fade = pow(clamp(1.0 - vH, 0.0, 1.0), 2.2);
+          float fade = pow(clamp(1.0 - vH, 0.0, 1.0), 2.3);
           gl_FragColor = vec4(uColor, fade * uMaxOpacity);
         }
       `,
@@ -1506,12 +1481,11 @@ export class TaxiModeManager {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const haloGeo = new THREE.CylinderGeometry(3.61, 3.60, 0.30, 48, 1, true);
-    const halo = new THREE.Mesh(haloGeo, this.haloMat);
-    halo.position.y = 0.18;
+    const halo = new THREE.Mesh(new THREE.CylinderGeometry(3.60, 3.59, 0.26, 48, 1, true), this.haloMat);
+    halo.position.y = 0.16;
     this.ringGroup.add(halo);
 
-    // 2. Tiny Minimal Floating Pin Arrow cleanly above ring (never blocks road or scenery)
+    // 2. Minimal Compact Pin Chevron + Crisp Floating VIP Badge Sprite (zero clunky blocky figures!)
     this.pinGroup = new THREE.Group();
     this.pinMat = new THREE.MeshStandardMaterial({
       color: this.markerColor.clone(),
@@ -1522,163 +1496,102 @@ export class TaxiModeManager {
       transparent: true,
       opacity: 0.90,
     });
-    const pinTip = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.48, 16), this.pinMat);
+    const pinTip = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.42, 16), this.pinMat);
     pinTip.rotation.x = Math.PI;
-    pinTip.position.y = 0.0;
     this.pinGroup.add(pinTip);
-
-    const pinCap = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.036, 10, 22), this.pinMat);
-    pinCap.position.y = 0.42;
-    this.pinGroup.add(pinCap);
-
-    this.pinGroup.position.y = 1.65;
+    this.pinGroup.position.y = 1.25;
     this.ringGroup.add(this.pinGroup);
 
-    this.group.add(this.ringGroup);
-
-    // 3. Well-Proportioned Waiting VIP Passenger (smooth sculpted limbs, coat, waving arm, transparent-ready for smooth seat fade)
-    this._buildPassenger();
-  }
-
-  _buildPassenger() {
-    this.passenger = new THREE.Group();
-    this.paxMaterials = [];
-
-    const makePaxMat = (color, roughness = 0.55, metalness = 0.08, emissive = 0x000000, emissiveIntensity = 0) => {
-      const m = new THREE.MeshStandardMaterial({
-        color,
-        roughness,
-        metalness,
-        emissive,
-        emissiveIntensity,
-        transparent: true,
-        opacity: 1.0,
-      });
-      this.paxMaterials.push(m);
-      return m;
-    };
-
-    const suitMat = makePaxMat(0x1f2838, 0.52, 0.12);
-    const trouserMat = makePaxMat(0x161b26, 0.60, 0.08);
-    const shirtMat = makePaxMat(0xeef2f8, 0.42, 0.04, 0x222830, 0.18);
-    const skinMat = makePaxMat(0xdca988, 0.58, 0.04);
-    const hairMat = makePaxMat(0x1a1514, 0.65, 0.10);
-    const shoeMat = makePaxMat(0x121216, 0.36, 0.22);
-    const badgeMat = makePaxMat(0xffd268, 0.25, 0.78, 0xffaa28, 0.55);
-
-    // Subtle ground contact shadow under shoes
-    const shadMat = new THREE.MeshBasicMaterial({
-      color: 0x000000,
+    // Crisp Floating VIP Badge Sprite (e.g. "VIP • $320 • 34S" or "DROP-OFF • BAY BRIDGE")
+    this._badgeCanvas = document.createElement('canvas');
+    this._badgeCanvas.width = 512;
+    this._badgeCanvas.height = 128;
+    this._badgeCtx = this._badgeCanvas.getContext('2d');
+    this._badgeTex = new THREE.CanvasTexture(this._badgeCanvas);
+    this._badgeTex.colorSpace = THREE.SRGBColorSpace;
+    this._badgeSpriteMat = new THREE.SpriteMaterial({
+      map: this._badgeTex,
       transparent: true,
-      opacity: 0.42,
       depthWrite: false,
     });
-    this.paxMaterials.push(shadMat);
-    const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.36, 18), shadMat);
-    shadowDisc.rotation.x = -Math.PI * 0.5;
-    shadowDisc.position.y = 0.025;
-    this.passenger.add(shadowDisc);
+    this.badgeSprite = new THREE.Sprite(this._badgeSpriteMat);
+    this.badgeSprite.scale.set(5.4, 1.35, 1.0);
+    this.badgeSprite.position.y = 2.38;
+    this.ringGroup.add(this.badgeSprite);
 
-    // Legs (articulated hip pivots for natural walking stride)
-    const legGeo = new THREE.CapsuleGeometry(0.068, 0.64, 6, 10);
-    const shoeGeo = new THREE.SphereGeometry(0.075, 10, 8);
-    shoeGeo.scale(0.88, 0.52, 1.55);
-
-    this.paxLeftLeg = new THREE.Group();
-    this.paxLeftLeg.position.set(-0.105, 0.84, 0);
-    const lLeg = new THREE.Mesh(legGeo, trouserMat);
-    lLeg.position.y = -0.38;
-    const lShoe = new THREE.Mesh(shoeGeo, shoeMat);
-    lShoe.position.set(0, -0.79, 0.04);
-    this.paxLeftLeg.add(lLeg, lShoe);
-    this.passenger.add(this.paxLeftLeg);
-
-    this.paxRightLeg = new THREE.Group();
-    this.paxRightLeg.position.set(0.105, 0.84, 0);
-    const rLeg = new THREE.Mesh(legGeo, trouserMat);
-    rLeg.position.y = -0.38;
-    const rShoe = new THREE.Mesh(shoeGeo, shoeMat);
-    rShoe.position.set(0, -0.79, 0.04);
-    this.paxRightLeg.add(rLeg, rShoe);
-    this.passenger.add(this.paxRightLeg);
-
-    // Upper body pivot (bends smoothly forward when stepping into low supercar cockpit!)
-    this.paxUpper = new THREE.Group();
-    this.paxUpper.position.set(0, 0.86, 0);
-    this.passenger.add(this.paxUpper);
-
-    // Tapered tailored coat torso
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.155, 0.56, 14), suitMat);
-    torso.scale.set(1.0, 1.0, 0.66);
-    torso.position.y = 0.28;
-    this.paxUpper.add(torso);
-
-    // Crisp white shirt collar V-front + subtle gold lapel pin
-    const shirt = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.045, 0.22, 10), shirtMat);
-    shirt.position.set(0, 0.44, 0.095);
-    this.paxUpper.add(shirt);
-
-    const lapelPin = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), badgeMat);
-    lapelPin.position.set(0.08, 0.43, 0.125);
-    this.paxUpper.add(lapelPin);
-
-    // Rounded shoulders
-    const shoulderGeo = new THREE.SphereGeometry(0.078, 10, 8);
-    const lSh = new THREE.Mesh(shoulderGeo, suitMat);
-    lSh.position.set(-0.21, 0.51, 0);
-    const rSh = new THREE.Mesh(shoulderGeo, suitMat);
-    rSh.position.set(0.21, 0.51, 0);
-    this.paxUpper.add(lSh, rSh);
-
-    // Neck + Head + Sculpted Hair
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.09, 10), skinMat);
-    neck.position.y = 0.60;
-    this.paxUpper.add(neck);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.112, 14, 12), skinMat);
-    head.scale.set(0.92, 1.06, 0.96);
-    head.position.y = 0.74;
-    this.paxUpper.add(head);
-
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.116, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
-    hair.scale.set(0.95, 1.04, 1.0);
-    hair.position.set(0, 0.755, -0.012);
-    this.paxUpper.add(hair);
-
-    // Articulated Left Arm (relaxed / walking swing)
-    const armGeo = new THREE.CapsuleGeometry(0.048, 0.46, 6, 8);
-    const handGeo = new THREE.SphereGeometry(0.046, 8, 8);
-
-    this.paxLeftArm = new THREE.Group();
-    this.paxLeftArm.position.set(-0.23, 0.50, 0);
-    const lArm = new THREE.Mesh(armGeo, suitMat);
-    lArm.position.y = -0.25;
-    const lHand = new THREE.Mesh(handGeo, skinMat);
-    lHand.position.y = -0.52;
-    this.paxLeftArm.add(lArm, lHand);
-    this.paxUpper.add(this.paxLeftArm);
-
-    // Articulated Right Arm (waves smoothly to hail the supercar taxi!)
-    this.paxRightArm = new THREE.Group();
-    this.paxRightArm.position.set(0.23, 0.50, 0);
-    const rArm = new THREE.Mesh(armGeo, suitMat);
-    rArm.position.y = -0.25;
-    const rHand = new THREE.Mesh(handGeo, skinMat);
-    rHand.position.y = -0.52;
-    this.paxRightArm.add(rArm, rHand);
-    this.paxUpper.add(this.paxRightArm);
-
-    this.group.add(this.passenger);
+    this.group.add(this.ringGroup);
   }
 
-  _setPassengerOpacity(alpha) {
-    const a = THREE.MathUtils.clamp(alpha, 0, 1);
-    this.passenger.visible = a > 0.01;
-    for (let i = 0; i < this.paxMaterials.length; i++) {
-      const m = this.paxMaterials[i];
-      // Contact shadow stays capped at 0.42
-      m.opacity = i === 0 ? a * 0.42 : a;
+  _initRivalTaxis() {
+    const specs = [
+      { name: 'APEX CAB 01', paint: 'carbon', baseLane: -3.2, baseSpeed: 54.5, offsetM: -26 },
+      { name: 'APEX CAB 02', paint: 'gold', baseLane: 2.2, baseSpeed: 58.0, offsetM: -52 },
+    ];
+    const signGeo = new THREE.BoxGeometry(0.68, 0.16, 0.26);
+    const signMat = new THREE.MeshStandardMaterial({
+      color: 0xffd23a,
+      emissive: 0xffb81c,
+      emissiveIntensity: 3.0,
+      roughness: 0.25,
+      metalness: 0.2,
+    });
+
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
+      const model = new HyperSupercar(sp.paint, { isAI: true });
+      // Sleek glowing yellow rooftop TAXI lightbar beacon
+      const taxiBeacon = new THREE.Mesh(signGeo, signMat);
+      taxiBeacon.position.set(0, 1.24, -0.05);
+      model.chassis.add(taxiBeacon);
+      model.root.visible = false;
+      this.scene.add(model.root);
+
+      this.rivalTaxis.push({
+        id: i,
+        name: sp.name,
+        model,
+        active: false,
+        u: 0,
+        lateral: sp.baseLane,
+        baseLane: sp.baseLane,
+        baseSpeed: sp.baseSpeed,
+        offsetM: sp.offsetM,
+        speed: sp.baseSpeed,
+        steerVisual: 0,
+        pos: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+      });
     }
+  }
+
+  _updateBadgeTexture(title, accentHex) {
+    const ctx = this._badgeCtx;
+    const w = this._badgeCanvas.width;
+    const h = this._badgeCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Sleek dark frosted glass pill with glowing emerald/gold border
+    const r = 28;
+    const pad = 10;
+    ctx.beginPath();
+    ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, r);
+    ctx.fillStyle = 'rgba(7, 13, 24, 0.86)';
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = accentHex;
+    ctx.stroke();
+
+    // Crisp glowing text
+    ctx.font = '900 34px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = accentHex;
+    ctx.shadowColor = accentHex;
+    ctx.shadowBlur = 14;
+    ctx.fillText(title, w * 0.5, h * 0.52);
+    ctx.shadowBlur = 0;
+
+    this._badgeTex.needsUpdate = true;
   }
 
   _applyMarkerColor(hex) {
@@ -1696,12 +1609,42 @@ export class TaxiModeManager {
     const norm = this.track.getTrackNormal(s, lat);
     this.ringGroup.position.copy(this.targetPos);
     this.ringGroup.quaternion.setFromUnitVectors(this._up, norm);
+  }
 
-    // Place sidewalk curb anchor beside the ring on top of the beveled concrete curb
-    const sideSign = lat >= 0 ? 1 : -1;
-    const curbLat = sideSign * (this.track.halfWidth + 0.34);
-    this.curbPos.copy(this.track.getTrackPoint(s, curbLat));
-    this.curbPos.y += 0.07;
+  _placeRivalTaxiTransform(rt, laneYaw) {
+    const s = rt.u * this.track.totalLength;
+    const f = this.track.getFrameAtU(rt.u);
+    const pt = this.track.getTrackPoint(s, rt.lateral);
+    const norm = this.track.getTrackNormal(s, rt.lateral);
+
+    rt.pos.copy(pt);
+    rt.model.root.position.copy(pt);
+
+    const fwd = this._rtFwd.copy(f.tangent).addScaledVector(f.right, -laneYaw).normalize();
+    fwd.addScaledVector(norm, -fwd.dot(norm)).normalize();
+    const right = this._rtRight.crossVectors(fwd, norm).normalize();
+    this._rtNegFwd.copy(fwd).negate();
+    this._rtRotMat.makeBasis(right, norm, this._rtNegFwd);
+    rt.quat.setFromRotationMatrix(this._rtRotMat);
+    rt.model.root.quaternion.copy(rt.quat);
+  }
+
+  _pickDropoffPlan(fromU) {
+    let chosen = TAXI_LANDMARKS[0];
+    let bestDu = 99;
+    for (const lm of TAXI_LANDMARKS) {
+      const du = ((lm.u - fromU) % 1 + 1) % 1;
+      if (du >= 0.16 && du < bestDu) {
+        bestDu = du;
+        chosen = lm;
+      }
+    }
+    if (bestDu > 1) bestDu = 0.24;
+    const tripDistM = Math.round(bestDu * this.track.totalLength);
+    // Fixed realistic countdown: 30s-40s scaled cleanly by route distance
+    const timerSec = Math.round(THREE.MathUtils.clamp(29 + (tripDistM - 420) * 0.018, 30, 40));
+    const estFare = Math.round(140 + tripDistM * 0.28);
+    return { landmark: chosen, timerSec, estFare };
   }
 
   isDoorSequenceActive() {
@@ -1718,6 +1661,10 @@ export class TaxiModeManager {
     this.active = isTaxi;
     this.group.visible = isTaxi;
     this.doorOpen = 0;
+    for (const rt of this.rivalTaxis) {
+      rt.active = isTaxi;
+      rt.model.root.visible = isTaxi;
+    }
     if (isTaxi) {
       this.reset(playerU);
     }
@@ -1731,54 +1678,60 @@ export class TaxiModeManager {
     this.liveMeter = 0;
     this.scrapeCount = 0;
     this.doorOpen = 0;
+    this.firstPickupWon = true;
     this._hasPrevPos = false;
     this._spawnPickup(playerU);
   }
 
   _spawnPickup(playerU) {
     this.phase = 'pickup';
-    this.timer = 34.0;
-    this.timerMax = 34.0;
     this.liveMeter = 0;
     this.tripBonus = 0;
     this.scrapeCount = 0;
     this.doorOpen = 0;
+    this.firstPickupWon = true;
 
-    // Place pickup ~140-175m ahead along the right curb so passenger boards cleanly on the passenger door (+X) side!
-    const aheadU = (playerU + 0.054) % 1;
+    // Place VIP pickup bay ~225-245m ahead so both player and 2 AI Rival Taxis sprint to claim it!
+    const aheadU = (playerU + 0.068) % 1;
     this.targetU = aheadU;
-    this.targetLat = 5.8;
+    this.targetLat = 5.6;
     this.targetLandmark = this._nearestLandmark(aheadU);
+
+    // Preview destination fare & 30-40s timer on the floating VIP badge!
+    const plan = this._pickDropoffPlan(aheadU);
+    this.nextDropoffLandmark = plan.landmark;
+    this.estFare = plan.estFare;
+    this.estTimerSec = plan.timerSec;
+    this.timer = plan.timerSec;
+    this.timerMax = plan.timerSec;
 
     this._applyMarkerColor(0x28ff86);
     this._placeMarkerOnRoad(this.targetU, this.targetLat);
-
-    // Stand waiting passenger cleanly on the sidewalk curb beside the pickup ring, facing the road
-    this.passenger.position.copy(this.curbPos);
-    this.passenger.lookAt(this.targetPos.x, this.curbPos.y, this.targetPos.z);
-    this.paxUpper.rotation.set(0, 0, 0);
-    this.paxUpper.position.y = 0.86;
-    this.paxLeftLeg.rotation.x = 0;
-    this.paxRightLeg.rotation.x = 0;
-    this.paxLeftArm.rotation.set(0, 0, 0.08);
-    this._setPassengerOpacity(1.0);
+    this._updateBadgeTexture(`VIP • $${this.estFare} • ${this.estTimerSec}S`, '#48ff9b');
     this.ringGroup.visible = true;
+
+    // Launch 2 AI Rival Taxis behind/alongside racing to the same VIP bay!
+    const totalLen = this.track.totalLength;
+    for (let i = 0; i < this.rivalTaxis.length; i++) {
+      const rt = this.rivalTaxis[i];
+      rt.active = this.active;
+      rt.u = (((playerU + rt.offsetM / totalLen) % 1) + 1) % 1;
+      rt.lateral = rt.baseLane;
+      rt.speed = 38 + i * 4;
+      rt.steerVisual = 0;
+      rt.model.root.visible = this.active;
+      this._placeRivalTaxiTransform(rt, 0);
+    }
   }
 
-  _beginBoarding(player) {
+  _beginBoarding() {
     this.phase = 'boarding';
     this.seqTimer = 0;
-    this.seqDuration = 1.52;
+    this.seqDuration = 1.05;
     this.seqDoorSoundFired = false;
     this.doorOpen = 0;
+    this.firstPickupWon = true;
     this.ringGroup.visible = false;
-
-    // Compute world coordinates for passenger-side (+X) door entry & interior seat
-    this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
-    this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
-    this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.48).addScaledVector(this._carFwd, -0.05);
-    this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.34).addScaledVector(this._carFwd, 0.04);
-    this._seatPos.y = player.pos.y + 0.14;
   }
 
   _spawnDropoff(playerU) {
@@ -1789,80 +1742,52 @@ export class TaxiModeManager {
     this.scrapeDebounce = 0;
     this._hasPrevPos = false;
 
-    // Pick next named landmark 0.16..0.42 ahead around the coastal loop
-    let chosen = TAXI_LANDMARKS[0];
-    let bestDu = 99;
-    for (const lm of TAXI_LANDMARKS) {
-      const du = ((lm.u - playerU) % 1 + 1) % 1;
-      if (du >= 0.16 && du < bestDu) {
-        bestDu = du;
-        chosen = lm;
-      }
-    }
-    if (bestDu > 1) bestDu = 0.24;
+    const plan = this._pickDropoffPlan(playerU);
+    this.timerMax = plan.timerSec;
+    this.timer = plan.timerSec;
+    this.estFare = plan.estFare;
+    this.liveMeter = 65.0; // Base VIP flag-drop fare
 
-    const tripDistM = Math.round(bestDu * this.track.totalLength);
-    // Fixed realistic countdown: 30s-45s scaled cleanly by route distance
-    this.timerMax = Math.round(THREE.MathUtils.clamp(28 + (tripDistM - 420) * 0.022, 30, 45));
-    this.timer = this.timerMax;
-    this.estFare = Math.round(60 + tripDistM * 0.34);
-    this.liveMeter = 60.0; // Base flag-drop fare
-
-    this.targetLandmark = chosen;
-    this.targetU = chosen.u;
-    this.targetLat = chosen.lat;
+    this.targetLandmark = plan.landmark;
+    this.targetU = plan.landmark.u;
+    this.targetLat = plan.landmark.lat;
 
     this._applyMarkerColor(0xffcf46);
     this._placeMarkerOnRoad(this.targetU, this.targetLat);
+    this._updateBadgeTexture(`DROP-OFF • ${this.targetLandmark.name}`, '#ffd85e');
     this.ringGroup.visible = true;
-    this._setPassengerOpacity(0);
 
     if (this.cb.onTripStart) {
-      this.cb.onTripStart(this.targetLandmark.name, this.timerMax, this.estFare);
+      this.cb.onTripStart(this.targetLandmark.name, this.timerMax, this.estFare, this.firstPickupWon);
     }
   }
 
-  _beginExiting(player) {
+  _beginExiting() {
     this.phase = 'exiting';
     this.seqTimer = 0;
-    this.seqDuration = 0.95;
+    this.seqDuration = 0.85;
     this.seqDoorSoundFired = false;
     this.doorOpen = 0;
     this.ringGroup.visible = false;
 
-    // Calculate live meter + On-Time bonus + Smooth-Drive VIP tip!
     const meterFare = Math.round(this.liveMeter);
-    const onTimeBonus = Math.round(this.timer * 7.5);
-    const smoothTip = this.scrapeCount === 0
-      ? Math.round(meterFare * 0.30)
-      : (this.scrapeCount === 1 ? Math.round(meterFare * 0.12) : 0);
+    const firstPickupBonus = this.firstPickupWon ? 150 : 0;
+    const noScratchBonus = this.scrapeCount === 0 ? 150 : 0;
+    const fastDeliveryBonus = Math.round(this.timer * 8.0);
     const stuntBonus = Math.round(this.tripBonus);
     const usedCombo = this.combo;
-    const totalEarned = Math.round((meterFare + onTimeBonus + smoothTip + stuntBonus) * usedCombo);
+    const totalEarned = Math.round((meterFare + firstPickupBonus + noScratchBonus + fastDeliveryBonus + stuntBonus) * usedCombo);
 
     this.pendingPayout = {
       destName: this.targetLandmark.name,
       meterFare,
-      onTimeBonus,
-      smoothTip,
+      firstPickupBonus,
+      noScratchBonus,
+      fastDeliveryBonus,
       stuntBonus,
       usedCombo,
       totalEarned,
     };
-
-    // Anchor exit positions on passenger side (+X) stepping cleanly out toward sidewalk
-    this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
-    this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
-    this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.36).addScaledVector(this._carFwd, 0.04);
-    this._seatPos.y = player.pos.y + 0.12;
-    this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.55).addScaledVector(this._carFwd, -0.05);
-    this._doorPos.y = player.pos.y;
-    this._exitCurbPos.copy(player.pos).addScaledVector(this._carRight, 3.15).addScaledVector(this._carFwd, 0.15);
-    this._exitCurbPos.y = player.pos.y;
-
-    this.passenger.position.copy(this._seatPos);
-    this.passenger.lookAt(this._exitCurbPos.x, this._seatPos.y, this._exitCurbPos.z);
-    this._setPassengerOpacity(0);
   }
 
   _nearestLandmark(u) {
@@ -1879,82 +1804,125 @@ export class TaxiModeManager {
     return best;
   }
 
-  update(dt, player) {
+  _updateRivalTaxis(clampedDt, player, darkness) {
+    const totalLen = this.track.totalLength;
+    const playerLat = player.lastTrackSample ? player.lastTrackSample.lateral : 0;
+
+    for (let i = 0; i < this.rivalTaxis.length; i++) {
+      const rt = this.rivalTaxis[i];
+      if (!rt.active) continue;
+      rt.model.root.visible = true;
+
+      let duTarget = this.targetU - rt.u;
+      if (duTarget > 0.5) duTarget -= 1;
+      if (duTarget < -0.5) duTarget += 1;
+      const distToBay = duTarget * totalLen;
+
+      // In pickup phase, rival taxis race toward the VIP bay (fair, beatable speed) and aim for its lane near arrival
+      let targetSpd = rt.baseSpeed;
+      let desiredLat = rt.baseLane;
+      if (this.phase === 'pickup') {
+        if (distToBay > 0 && distToBay < 38) {
+          targetSpd = Math.max(24, rt.baseSpeed * (0.45 + (distToBay / 38) * 0.55));
+          desiredLat = this.targetLat;
+        } else if (distToBay > 38 && distToBay < 110) {
+          desiredLat = THREE.MathUtils.lerp(rt.baseLane, this.targetLat, 0.5);
+        }
+      } else {
+        // During drop-off, cruise smoothly on outer highway lanes clear of the drop-off bay
+        targetSpd = 42 + i * 5;
+        desiredLat = i === 0 ? -5.8 : -2.2;
+      }
+
+      // Clean avoidance around player car
+      let duP = player.trackU - rt.u;
+      if (duP > 0.5) duP -= 1;
+      if (duP < -0.5) duP += 1;
+      const distP = duP * totalLen;
+      if (distP > -10 && distP < 22 && Math.abs(playerLat - rt.lateral) < 3.4) {
+        desiredLat = playerLat >= 0 ? -4.8 : 4.8;
+      }
+
+      rt.speed += (targetSpd - rt.speed) * Math.min(1, clampedDt * 2.8);
+      rt.u = (((rt.u + (rt.speed * clampedDt) / totalLen) % 1) + 1) % 1;
+      const latDelta = THREE.MathUtils.clamp(desiredLat, -8.5, 8.5) - rt.lateral;
+      const latStep = latDelta * Math.min(1, clampedDt * 3.0);
+      rt.lateral = THREE.MathUtils.clamp(rt.lateral + latStep, -9.0, 9.0);
+      rt.steerVisual = THREE.MathUtils.clamp(-latDelta * 0.08, -0.4, 0.4);
+
+      const laneYaw = THREE.MathUtils.clamp(-latStep / Math.max(0.25, rt.speed * clampedDt), -0.16, 0.16);
+      this._placeRivalTaxiTransform(rt, laneYaw);
+
+      const fNow = this.track.getFrameAtU(rt.u);
+      rt.model.updateVisuals(clampedDt, {
+        forwardSpeed: rt.speed,
+        speedKmh: rt.speed * 3.6,
+        steerAngle: rt.steerVisual,
+        braking: targetSpd < rt.speed - 5,
+        driftSlip: 0,
+        nitroActive: false,
+        grounded: true,
+        suspensionHeave: 0,
+        pitchAngle: 0,
+        rollAngle: THREE.MathUtils.clamp(-rt.steerVisual * 0.1, -0.05, 0.05),
+        inTunnel: fNow.inTunnel,
+        darkness,
+      });
+
+      // Check if an AI Rival Taxi steals the VIP pickup first!
+      if (this.phase === 'pickup' && rt.pos.distanceTo(this.targetPos) < 8.5) {
+        this.combo = 1;
+        if (this.cb.onRivalStoleFare) this.cb.onRivalStoleFare(rt.name);
+        this._spawnPickup(player.trackU);
+        return;
+      }
+
+      // Clean elastic bump if player collides with a rival taxi
+      if (Math.abs(distP) < 4.5 && Math.abs(playerLat - rt.lateral) < 2.08) {
+        const pushSign = playerLat >= rt.lateral ? 1 : -1;
+        player.lateralSpeed += pushSign * 4.5;
+        rt.lateral = THREE.MathUtils.clamp(rt.lateral - pushSign * 1.1, -9.0, 9.0);
+        this.notifyScrape();
+      }
+    }
+  }
+
+  update(dt, player, darkness = 0) {
     if (!this.active) return;
     const clampedDt = Math.min(dt, 0.05);
     this.clock += clampedDt;
     if (this.scrapeDebounce > 0) this.scrapeDebounce = Math.max(0, this.scrapeDebounce - clampedDt);
     if (this.slowHintCooldown > 0) this.slowHintCooldown = Math.max(0, this.slowHintCooldown - clampedDt);
 
-    // Subtle ground ring pulse + tiny floating pin bob
+    // Subtle ground ring pulse + floating VIP badge gentle hover
     if (this.ringGroup.visible) {
       const pulse = 1.0 + Math.sin(this.clock * 3.4) * 0.03;
       this.ringGroup.scale.set(pulse, 1.0, pulse);
-      this.pinGroup.position.y = 1.65 + Math.sin(this.clock * 3.2) * 0.15;
-      this.pinGroup.rotation.y = this.clock * 1.4;
+      const bob = Math.sin(this.clock * 3.2) * 0.14;
+      this.pinGroup.position.y = 1.25 + bob;
+      this.pinGroup.rotation.y = this.clock * 1.5;
+      this.badgeSprite.position.y = 2.38 + bob;
     }
 
-    // --- PHASE: BOARDING (~1.52s) ---
+    // Update 2 AI Rival Taxis racing on the loop
+    this._updateRivalTaxis(clampedDt, player, darkness);
+
+    // --- PHASE: QUICK BOARDING DOOR SEQUENCE (~1.05s) ---
     if (this.phase === 'boarding') {
       this.seqTimer += clampedDt;
       const t = this.seqTimer;
 
-      // Gently bring supercar to a poised standstill while passenger boards
-      player.forwardSpeed *= Math.exp(-8.5 * clampedDt);
+      player.forwardSpeed *= Math.exp(-9.0 * clampedDt);
       player.lateralSpeed *= Math.exp(-10.0 * clampedDt);
       if (Math.abs(player.forwardSpeed) < 0.08) player.forwardSpeed = 0;
 
-      // Refresh door/seat anchors in case car eased to final stop
-      this._carRight.set(1, 0, 0).applyQuaternion(player.worldQuat);
-      this._carFwd.set(0, 0, -1).applyQuaternion(player.worldQuat);
-      this._doorPos.copy(player.pos).addScaledVector(this._carRight, 1.46).addScaledVector(this._carFwd, -0.05);
-      this._doorPos.y = player.pos.y;
-      this._seatPos.copy(player.pos).addScaledVector(this._carRight, 0.34).addScaledVector(this._carFwd, 0.04);
-      this._seatPos.y = player.pos.y + 0.12;
+      // Hinged door opens (0..0.28s) -> holds (0.28..0.68s) -> shuts cleanly (0.68..0.98s)
+      if (t < 0.28) this.doorOpen = t / 0.28;
+      else if (t < 0.68) this.doorOpen = 1.0;
+      else if (t < 0.98) this.doorOpen = 1.0 - (t - 0.68) / 0.30;
+      else this.doorOpen = 0;
 
-      if (t < 0.56) {
-        // 0.00 - 0.56s: Passenger walks briskly from sidewalk curb to passenger door
-        const w = t / 0.56;
-        const easeW = w * w * (3 - 2 * w);
-        this.passenger.position.lerpVectors(this.curbPos, this._doorPos, easeW);
-        this.passenger.lookAt(this._doorPos.x, this.passenger.position.y, this._doorPos.z);
-        const stride = Math.sin(t * 17.0);
-        this.paxLeftLeg.rotation.x = stride * 0.55;
-        this.paxRightLeg.rotation.x = -stride * 0.55;
-        this.paxLeftArm.rotation.set(-stride * 0.42, 0, 0.08);
-        this.paxRightArm.rotation.set(stride * 0.42, 0, -0.08);
-        this.paxUpper.rotation.x = 0.08;
-        this.paxUpper.position.y = 0.86 + Math.abs(stride) * 0.03;
-        this._setPassengerOpacity(1.0);
-      } else if (t < 1.12) {
-        // 0.56 - 1.12s: Passenger bends down, enters cockpit & fades cleanly into seat
-        const e = (t - 0.56) / 0.56;
-        const easeE = e * e * (3 - 2 * e);
-        this.passenger.position.lerpVectors(this._doorPos, this._seatPos, easeE);
-        this.passenger.lookAt(this._seatPos.x, this.passenger.position.y, this._seatPos.z);
-        this.paxLeftLeg.rotation.x = -easeE * 0.55;
-        this.paxRightLeg.rotation.x = -easeE * 0.35;
-        this.paxUpper.rotation.x = 0.12 + easeE * 0.58;
-        this.paxUpper.position.y = 0.86 - easeE * 0.26;
-        this._setPassengerOpacity(1.0 - Math.pow(e, 1.35));
-      } else {
-        this._setPassengerOpacity(0);
-      }
-
-      // Hinged door choreography: open (0.30..0.64s) -> hold open (0.64..1.12s) -> swing shut (1.12..1.48s)
-      if (t < 0.30) {
-        this.doorOpen = 0;
-      } else if (t < 0.64) {
-        this.doorOpen = (t - 0.30) / 0.34;
-      } else if (t < 1.12) {
-        this.doorOpen = 1.0;
-      } else if (t < 1.48) {
-        this.doorOpen = 1.0 - (t - 1.12) / 0.36;
-      } else {
-        this.doorOpen = 0;
-      }
-
-      if (!this.seqDoorSoundFired && t >= 1.44) {
+      if (!this.seqDoorSoundFired && t >= 0.94) {
         this.seqDoorSoundFired = true;
         if (this.cb.onDoorThud) this.cb.onDoorThud(true);
       }
@@ -1966,44 +1934,21 @@ export class TaxiModeManager {
       return;
     }
 
-    // --- PHASE: EXITING (~0.95s) ---
+    // --- PHASE: QUICK EXIT DOOR SEQUENCE (~0.85s) ---
     if (this.phase === 'exiting') {
       this.seqTimer += clampedDt;
       const t = this.seqTimer;
 
-      player.forwardSpeed *= Math.exp(-9.0 * clampedDt);
+      player.forwardSpeed *= Math.exp(-9.5 * clampedDt);
       player.lateralSpeed *= Math.exp(-10.0 * clampedDt);
       if (Math.abs(player.forwardSpeed) < 0.08) player.forwardSpeed = 0;
 
-      // Door swings open (0..0.26s) -> holds (0.26..0.62s) -> closes (0.62..0.90s)
-      if (t < 0.26) {
-        this.doorOpen = t / 0.26;
-      } else if (t < 0.62) {
-        this.doorOpen = 1.0;
-      } else if (t < 0.90) {
-        this.doorOpen = 1.0 - (t - 0.62) / 0.28;
-      } else {
-        this.doorOpen = 0;
-      }
+      if (t < 0.22) this.doorOpen = t / 0.22;
+      else if (t < 0.54) this.doorOpen = 1.0;
+      else if (t < 0.80) this.doorOpen = 1.0 - (t - 0.54) / 0.26;
+      else this.doorOpen = 0;
 
-      // Passenger emerges from seat, steps out toward curb & fades smoothly
-      if (t >= 0.16 && t <= 0.84) {
-        const u = (t - 0.16) / 0.68;
-        this.passenger.position.lerpVectors(this._seatPos, this._exitCurbPos, u);
-        this.passenger.lookAt(this._exitCurbPos.x, this.passenger.position.y, this._exitCurbPos.z);
-        const stride = Math.sin(u * Math.PI * 3.5);
-        this.paxLeftLeg.rotation.x = stride * 0.45;
-        this.paxRightLeg.rotation.x = -stride * 0.45;
-        this.paxUpper.rotation.x = Math.max(0, (1 - u * 2.2) * 0.48);
-        this.paxUpper.position.y = 0.86 - Math.max(0, (1 - u * 2.2) * 0.22);
-        const fadeIn = Math.min(1, u * 3.2);
-        const fadeOut = Math.min(1, (1 - u) * 2.5);
-        this._setPassengerOpacity(Math.min(fadeIn, fadeOut));
-      } else {
-        this._setPassengerOpacity(0);
-      }
-
-      if (!this.seqDoorSoundFired && t >= 0.86) {
+      if (!this.seqDoorSoundFired && t >= 0.76) {
         this.seqDoorSoundFired = true;
         if (this.cb.onDoorThud) this.cb.onDoorThud(false);
       }
@@ -2017,14 +1962,7 @@ export class TaxiModeManager {
           this.completedTrips += 1;
           this.combo = Math.min(5, this.combo + 1);
           if (this.cb.onDropoff) {
-            this.cb.onDropoff(
-              pay.destName,
-              pay.totalEarned,
-              pay.onTimeBonus,
-              pay.smoothTip,
-              pay.usedCombo,
-              this.cash
-            );
+            this.cb.onDropoff(pay, this.cash);
           }
         }
         this._spawnPickup(player.trackU);
@@ -2041,36 +1979,27 @@ export class TaxiModeManager {
     this.distanceM = Math.round(Math.min(directDist, du * this.track.totalLength + 20));
 
     if (this.phase === 'pickup') {
-      // Waiting passenger waves gracefully on the sidewalk curb facing the approaching supercar!
-      this.passenger.lookAt(player.pos.x, this.curbPos.y, player.pos.z);
-      const wave = Math.sin(this.clock * 6.2);
-      this.paxRightArm.rotation.set(0, 0, -2.55 + wave * 0.34);
-      this.paxLeftArm.rotation.set(0, 0, 0.08 + Math.sin(this.clock * 2.0) * 0.04);
-      this.paxUpper.position.y = 0.86 + Math.sin(this.clock * 3.1) * 0.015;
-
-      // Trigger ~1.5s boarding sequence when player slows/stops inside green pickup ring
-      if (directDist < 10.2) {
-        if (player.speedKmh < 52) {
-          this._beginBoarding(player);
+      if (directDist < 10.6) {
+        if (player.speedKmh < 58) {
+          this._beginBoarding();
         } else if (this.slowHintCooldown <= 0) {
           this.slowHintCooldown = 1.6;
-          if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN TO PICK UP PASSENGER');
+          if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN TO CLAIM VIP PICKUP');
         }
       }
       return;
     }
 
     if (this.phase === 'dropoff') {
-      // Live ticking taxi fare meter (distance driven + elapsed ride time)
       let movedM = 0;
       if (this._hasPrevPos) {
         movedM = this._prevPlayerPos.distanceTo(player.pos);
-        if (movedM > 15) movedM = 0; // ignore teleports
+        if (movedM > 15) movedM = 0;
       }
       this._prevPlayerPos.copy(player.pos);
       this._hasPrevPos = true;
 
-      this.liveMeter += movedM * 0.32 + clampedDt * 1.35;
+      this.liveMeter += movedM * 0.30 + clampedDt * 1.4;
 
       if (player.isDrifting) {
         this.tripBonus += clampedDt * 45 * player.driftSlip;
@@ -2087,17 +2016,159 @@ export class TaxiModeManager {
         return;
       }
 
-      // Trigger ~0.95s exit sequence when player slows/stops gently inside golden drop-off ring
-      if (directDist < 10.5) {
-        if (player.speedKmh < 62) {
-          this._beginExiting(player);
+      if (directDist < 10.8) {
+        if (player.speedKmh < 65) {
+          this._beginExiting();
         } else if (this.slowHintCooldown <= 0) {
           this.slowHintCooldown = 1.6;
-          if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN TO DROP OFF PASSENGER');
+          if (this.cb.onSlowDownHint) this.cb.onSlowDownHint('SLOW DOWN IN GOLD BAY TO DROP OFF');
         }
       }
     }
   }
 }
+
+// Sparse Single-Lane Highway Traffic Manager:
+// Strictly 6 widely-spaced civilian sports cars (~590m apart) on outer lanes (±6.4m) so ≥2 wide clear lanes
+// are ALWAYS open (never walling off the highway!) + rewarding NEAR MISS! +N2O detection!
+export class TrafficManager {
+  constructor(scene, track, callbacks = {}) {
+    this.scene = scene;
+    this.track = track;
+    this.cb = callbacks;
+    this.cars = [];
+    this.active = true;
+
+    this._tFwd = new THREE.Vector3();
+    this._tRight = new THREE.Vector3();
+    this._tNegFwd = new THREE.Vector3();
+    this._tRotMat = new THREE.Matrix4();
+
+    const specs = [
+      { paint: 'silver', lane: -6.4, speed: 30, u: 0.12 },
+      { paint: 'sapphire', lane: 6.4, speed: 33, u: 0.28 },
+      { paint: 'emerald', lane: -6.4, speed: 29, u: 0.45 },
+      { paint: 'carbon', lane: 6.4, speed: 34, u: 0.61 },
+      { paint: 'silver', lane: -6.4, speed: 31, u: 0.77 },
+      { paint: 'rosso', lane: 6.4, speed: 32, u: 0.93 },
+    ];
+
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
+      const model = new HyperSupercar(sp.paint, { isAI: true });
+      this.scene.add(model.root);
+      this.cars.push({
+        id: i,
+        model,
+        u: sp.u,
+        baseU: sp.u,
+        lateral: sp.lane,
+        speed: sp.speed,
+        pos: new THREE.Vector3(),
+        nearMissCd: 0,
+        hitCd: 0,
+      });
+    }
+    this.reset(0.004);
+  }
+
+  reset(playerU = 0.004) {
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      // Space evenly around the loop starting >= 150m ahead of player
+      c.u = (playerU + 0.055 + (i / this.cars.length) * 0.92) % 1;
+      c.nearMissCd = 0;
+      c.hitCd = 0;
+      this._placeCar(c);
+    }
+  }
+
+  _placeCar(c) {
+    const s = c.u * this.track.totalLength;
+    const f = this.track.getFrameAtU(c.u);
+    const pt = this.track.getTrackPoint(s, c.lateral);
+    const norm = this.track.getTrackNormal(s, c.lateral);
+    c.pos.copy(pt);
+    c.model.root.position.copy(pt);
+
+    const fwd = this._tFwd.copy(f.tangent);
+    fwd.addScaledVector(norm, -fwd.dot(norm)).normalize();
+    const right = this._tRight.crossVectors(fwd, norm).normalize();
+    this._tNegFwd.copy(fwd).negate();
+    this._tRotMat.makeBasis(right, norm, this._tNegFwd);
+    c.model.root.quaternion.setFromRotationMatrix(this._tRotMat);
+  }
+
+  update(dt, player, darkness = 0, taxiTargetU = -1) {
+    if (!this.active) return;
+    const clampedDt = Math.min(dt, 0.04);
+    const totalLen = this.track.totalLength;
+    const playerLat = player.lastTrackSample ? player.lastTrackSample.lateral : 0;
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.nearMissCd > 0) c.nearMissCd = Math.max(0, c.nearMissCd - clampedDt);
+      if (c.hitCd > 0) c.hitCd = Math.max(0, c.hitCd - clampedDt);
+
+      c.u = (((c.u + (c.speed * clampedDt) / totalLen) % 1) + 1) % 1;
+
+      // Keep active TAXI pickup/drop-off bay completely clear of traffic cars
+      let hideNearBay = false;
+      if (taxiTargetU >= 0) {
+        let duBay = c.u - taxiTargetU;
+        if (duBay > 0.5) duBay -= 1;
+        if (duBay < -0.5) duBay += 1;
+        if (Math.abs(duBay * totalLen) < 38) hideNearBay = true;
+      }
+      c.model.root.visible = !hideNearBay;
+      if (hideNearBay) continue;
+
+      this._placeCar(c);
+
+      const fNow = this.track.getFrameAtU(c.u);
+      c.model.updateVisuals(clampedDt, {
+        forwardSpeed: c.speed,
+        speedKmh: c.speed * 3.6,
+        steerAngle: 0,
+        braking: false,
+        driftSlip: 0,
+        nitroActive: false,
+        grounded: true,
+        suspensionHeave: 0,
+        pitchAngle: 0,
+        rollAngle: 0,
+        inTunnel: fNow.inTunnel,
+        darkness,
+      });
+
+      let duP = player.trackU - c.u;
+      if (duP > 0.5) duP -= 1;
+      if (duP < -0.5) duP += 1;
+      const distAlong = duP * totalLen;
+      const latDiff = playerLat - c.lateral;
+      const absAlong = Math.abs(distAlong);
+      const absLat = Math.abs(latDiff);
+
+      // Clean Elastic Traffic Collision
+      if (absAlong < 4.4 && absLat < 2.02) {
+        const pushSign = latDiff >= 0 ? 1 : -1;
+        player.pos.addScaledVector(fNow.right, pushSign * (2.05 - absLat + 0.12));
+        player.lateralSpeed += pushSign * 5.2;
+        player.forwardSpeed *= 0.86;
+        if (c.hitCd <= 0) {
+          c.hitCd = 0.8;
+          if (this.cb.onTrafficCollision) this.cb.onTrafficCollision(c.pos);
+        }
+      } else if (c.nearMissCd <= 0 && absAlong < 5.5 && absLat >= 2.15 && absLat <= 4.35 && player.speedKmh > 135) {
+        // Thrilling High-Speed NEAR MISS! +N2O Refill!
+        c.nearMissCd = 3.5;
+        player.nitro = Math.min(1.0, player.nitro + 0.18);
+        player.totalScore += 150;
+        if (this.cb.onNearMiss) this.cb.onNearMiss(c.pos);
+      }
+    }
+  }
+}
+
 
 

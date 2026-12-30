@@ -3,7 +3,7 @@ import { CoastalTrack } from './track.js';
 import { MirrorPuddleSystem } from './puddles.js';
 import { CoastalEnvironment } from './environment.js';
 import { HyperSupercar, SUPERCAR_PAINTS } from './car.js';
-import { VehiclePhysics, PoliceChaseManager, RaceManager, TaxiModeManager } from './physics.js';
+import { VehiclePhysics, PoliceChaseManager, RaceManager, TaxiModeManager, TrafficManager } from './physics.js';
 import { CinematicPostPipeline, RacingVFXSystem } from './vfx.js';
 import { RacingAudioEngine } from './audio.js';
 import { installNAPMultiplayerBridge } from './bridge.js';
@@ -256,28 +256,35 @@ class ApexHorizonGame {
 
     this.vfx = new RacingVFXSystem(this.scene);
 
+    this._sparkPos = new THREE.Vector3();
+    this._sparkUp = new THREE.Vector3(0, 1, 0);
+
     this.physics = new VehiclePhysics(this.track, this.supercar, {
       onLanding: (impactVel, jumpDist) => {
         this.camShake = Math.min(1.0, this.camShake + impactVel * 0.045);
         this.audio.triggerImpact(Math.min(1, impactVel / 18), false);
+        if (impactVel > 9) this._haptic(20);
         if (impactVel > 11) {
-          this.vfx.emitSparks(
-            this.physics.pos.clone().add(new THREE.Vector3(0, 0.2, 0)),
-            this.physics.vel,
-            new THREE.Vector3(0, 1, 0),
-            12,
-            this.physics.pos.y + 0.04
-          );
+          this._sparkPos.copy(this.physics.pos);
+          this._sparkPos.y += 0.2;
+          this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 12, this.physics.pos.y + 0.04);
         }
         if (jumpDist > 20) {
           this.showToast(`AIRTIME ${Math.round(jumpDist)}M • +${Math.round(jumpDist * 15)}`);
         }
+      },
+      onBoostPad: () => {
+        this.audio.triggerBoostPad();
+        this._haptic(24);
+        this.camShake = Math.min(1.0, this.camShake + 0.16);
+        this.showToast('BOOST PAD! +N2O', '#45f0ff');
       },
       onWallScrape: (_side, speed) => {
         this.camShake = Math.max(this.camShake, Math.min(0.42, speed * 0.004));
         if (this.taxi) this.taxi.notifyScrape();
         if (Math.random() < 0.25) {
           this.audio.triggerImpact(0.28, true);
+          this._haptic(14);
         }
       },
       onLapComplete: (completedLap, lapTime, bestTime) => {
@@ -289,18 +296,25 @@ class ApexHorizonGame {
 
     this.police = new PoliceChaseManager(this.scene, this.track, {
       onWantedChange: (lvl) => {
+        this._haptic(22);
         this.showToast(`WANTED LEVEL ${'★'.repeat(lvl)}`, '#ff4848');
       },
       onTakedown: (count, pos) => {
         this.camShake = Math.min(1.0, this.camShake + 0.55);
         this.audio.triggerImpact(0.92, true);
-        this.vfx.emitSparks(pos.clone().add(new THREE.Vector3(0, 0.6, 0)), this.physics.vel, new THREE.Vector3(0, 1, 0), 20, pos.y + 0.05);
+        this._haptic(35);
+        this._sparkPos.copy(pos);
+        this._sparkPos.y += 0.6;
+        this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 20, pos.y + 0.05);
         this.showToast(`INTERCEPTOR TAKEDOWN #${count} • +500`, '#45dcff');
       },
       onPoliceCollision: (pos, isRoadblock) => {
         this.camShake = Math.min(1.0, this.camShake + (isRoadblock ? 0.65 : 0.32));
         this.audio.triggerImpact(isRoadblock ? 0.85 : 0.5, true);
-        this.vfx.emitSparks(pos.clone().add(new THREE.Vector3(0, 0.5, 0)), this.physics.vel, new THREE.Vector3(0, 1, 0), 12, pos.y + 0.05);
+        this._haptic(28);
+        this._sparkPos.copy(pos);
+        this._sparkPos.y += 0.5;
+        this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 12, pos.y + 0.05);
       },
       onRoadblockEvaded: () => {
         this.showToast('ROADBLOCK EVADED • +350', '#ffcf68');
@@ -309,20 +323,24 @@ class ApexHorizonGame {
         this.showToast('PURSUIT EVADED!', '#45dcff');
       },
       onBusted: () => {
+        this._haptic(45);
         this.showToast('BUSTED! RESETTING PURSUIT...', '#ff3842');
         setTimeout(() => {
           this.physics.resetToStart();
           this.police.reset(this.physics.trackU);
+          if (this.traffic) this.traffic.reset(this.physics.trackU);
+          if (this.vfx) this.vfx.clearTransient();
         }, 2000);
       },
     });
 
     this.race = new RaceManager(this.scene, this.track, {
-      onCheckpoint: (cpIdx, raceTime, pos, lap, totalLaps) => {
+      onCheckpoint: (cpIdx, raceTime, pos) => {
         this.showToast(`CHECKPOINT ${cpIdx}/3 • P${pos}/${this.race.totalRacers} • ${this._formatTime(raceTime)}`, '#ffdc82');
       },
       onOvertake: (newPos, passedName) => {
         this.audio.triggerOvertake();
+        this._haptic(20);
         this.showToast(`OVERTAKE! P${newPos}/${this.race.totalRacers} • PASSED ${passedName}`, '#45e0ff');
       },
       onRaceFinish: (pos, totalTime, bestLap, standings) => {
@@ -331,7 +349,10 @@ class ApexHorizonGame {
       onRivalCollision: (pos) => {
         this.camShake = Math.min(1.0, this.camShake + 0.28);
         this.audio.triggerImpact(0.42, true);
-        this.vfx.emitSparks(pos.clone().add(new THREE.Vector3(0, 0.48, 0)), this.physics.vel, new THREE.Vector3(0, 1, 0), 10, pos.y + 0.05);
+        this._haptic(24);
+        this._sparkPos.copy(pos);
+        this._sparkPos.y += 0.48;
+        this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 10, pos.y + 0.05);
       },
     });
     this.race.syncPlayerPaint(this.supercar.currentPaint);
@@ -341,16 +362,23 @@ class ApexHorizonGame {
     this.taxi = new TaxiModeManager(this.scene, this.track, {
       onDoorThud: (isBoarding) => {
         this.audio.triggerTaxiDoor(isBoarding);
+        this._haptic(18);
       },
-      onTripStart: (destName, timerSec, estFare) => {
-        this.showToast(`DEST: ${destName} • ${timerSec}S • EST $${estFare}`, '#46ff98');
+      onTripStart: (destName, timerSec, estFare, wonFirst) => {
+        const firstTag = wonFirst ? 'FIRST PICKUP +$150 • ' : '';
+        this.showToast(`${firstTag}DEST: ${destName} • ${timerSec}S • EST $${estFare}`, '#46ff98');
       },
-      onDropoff: (destName, earned, onTimeBonus, smoothTip, combo) => {
+      onDropoff: (pay) => {
         const bonuses = [];
-        if (onTimeBonus > 0) bonuses.push(`+$${onTimeBonus} ON-TIME`);
-        if (smoothTip > 0) bonuses.push(`+$${smoothTip} SMOOTH TIP`);
-        const extra = bonuses.length > 0 ? ` • ${bonuses.join(' ')}` : '';
-        this.showToast(`${destName} • +$${earned} (×${combo}${extra})`, '#ffdc82');
+        if (pay.firstPickupBonus > 0) bonuses.push('FIRST PICKUP +$150');
+        if (pay.noScratchBonus > 0) bonuses.push('NO SCRATCH +$150');
+        if (pay.fastDeliveryBonus > 0) bonuses.push(`FAST DELIVERY +$${pay.fastDeliveryBonus}`);
+        const extra = bonuses.length > 0 ? ` • ${bonuses.join(' • ')}` : '';
+        this.showToast(`${pay.destName} • +$${pay.totalEarned} (×${pay.usedCombo})${extra}`, '#ffdc82');
+      },
+      onRivalStoleFare: (rivalName) => {
+        this._haptic(25);
+        this.showToast(`${rivalName} CLAIMED VIP! NEW PICKUP AHEAD`, '#ff9444');
       },
       onSlowDownHint: (msg) => {
         this.showToast(msg, '#ffcf68');
@@ -361,8 +389,34 @@ class ApexHorizonGame {
     });
     this.taxi.setModeActive(this.gameMode === 'taxi', this.physics.trackU);
 
+    // Sparse single-lane highway traffic (6 widely-spaced cars on outer lanes -> always ≥2 clear lanes + NEAR MISS! +N2O)
+    this.traffic = new TrafficManager(this.scene, this.track, {
+      onNearMiss: () => {
+        this.audio.triggerNearMiss();
+        this._haptic(20);
+        this.showToast('NEAR MISS! +N2O', '#45f0ff');
+      },
+      onTrafficCollision: (pos) => {
+        this.camShake = Math.min(1.0, this.camShake + 0.30);
+        this.audio.triggerImpact(0.45, true);
+        this._haptic(26);
+        if (this.taxi) this.taxi.notifyScrape();
+        this._sparkPos.copy(pos);
+        this._sparkPos.y += 0.48;
+        this.vfx.emitSparks(this._sparkPos, this.physics.vel, this._sparkUp, 10, pos.y + 0.05);
+      },
+    });
+
     // Position camera cleanly behind car on boot
     this._snapCameraBehindCar();
+  }
+
+  _haptic(ms = 20) {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(ms);
+      }
+    } catch {}
   }
 
   _initMinimap() {
@@ -421,7 +475,7 @@ class ApexHorizonGame {
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // 2. Mode entities (Rivals / Police / Taxi Pickup & Drop-off)
+    // 2. Mode entities (Rivals / Police / Taxi Pickup + 2 Rival Taxis)
     if (this.gameMode === 'race' && this.race.active) {
       const dotCols = { rosso: '#ff3848', sapphire: '#3890ff', emerald: '#24d884', carbon: '#8c99ad', silver: '#e8eff8', gold: '#ffd65a' };
       for (const r of this.race.rivals) {
@@ -441,6 +495,17 @@ class ApexHorizonGame {
         ctx.fill();
       }
     } else if (this.gameMode === 'taxi' && this.taxi.active) {
+      // Draw 2 AI Rival Taxis racing toward the VIP pickup bay!
+      for (const rt of this.taxi.rivalTaxis) {
+        if (!rt.active) continue;
+        ctx.fillStyle = '#ff9824';
+        ctx.strokeStyle = '#080c14';
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.arc(toX(rt.pos.x), toY(rt.pos.z), 3.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
       const tx = toX(this.taxi.targetPos.x);
       const ty = toY(this.taxi.targetPos.z);
       const pinCol = (this.taxi.phase === 'pickup' || this.taxi.phase === 'boarding') ? '#28ff84' : '#ffd246';
@@ -661,6 +726,12 @@ class ApexHorizonGame {
     this.gameMode = normalized;
     this._hidePodium();
     this._cancelRaceCountdown();
+    this._clearToast();
+    if (this.vfx) this.vfx.clearTransient();
+    if (this.supercar) {
+      this.supercar.setPassengerDoorOpen(0);
+      this.supercar.backfireTimer = 0;
+    }
 
     const isRace = normalized === 'race';
     const isChase = normalized === 'chase';
@@ -671,6 +742,7 @@ class ApexHorizonGame {
 
     if (resetPositions || (modeChanged && this.started)) {
       this.physics.resetToStart();
+      if (this.traffic) this.traffic.reset(this.physics.trackU);
       if (isRace) {
         this.race.reset(this.physics.trackU);
         if (this.started && !this._skipCountdown) this._startRaceCountdown();
@@ -770,6 +842,7 @@ class ApexHorizonGame {
       const spdKmh = qs.has('speed') ? parseFloat(qs.get('speed')) : 165;
       if (Number.isFinite(uVal)) {
         this.physics.placeAtTrackU(uVal, Number.isFinite(latVal) ? latVal : 0, (Number.isFinite(spdKmh) ? spdKmh : 165) / 3.6);
+        if (this.traffic) this.traffic.reset(this.physics.trackU);
         if (this.gameMode === 'race') {
           this.race.reset(this.physics.trackU);
         } else if (this.gameMode === 'chase') {
@@ -802,10 +875,14 @@ class ApexHorizonGame {
         } else if (this.gameMode === 'chase') {
           this.police.update(fixedDt, this.physics, this.graphicsPreset !== 'lite');
         } else if (this.taxi) {
-          this.taxi.update(fixedDt, this.physics);
+          this.taxi.update(fixedDt, this.physics, darkness);
+        }
+        if (this.traffic) {
+          const taxiU = (this.gameMode === 'taxi' && this.taxi && this.taxi.active) ? this.taxi.targetU : -1;
+          this.traffic.update(fixedDt, this.physics, darkness, taxiU);
         }
         this._snapCameraBehindCar();
-        this.vfx.update(fixedDt, this.physics, this.race.active ? this.race.rivals : null, this.camPos, this.env.weatherMode);
+        this.vfx.update(fixedDt, this.physics, this.race.active ? this.race.rivals : null, this.camPos, this.env.weatherMode, this.race.active ? this.race.slipstreamStrength : 0);
         this.elapsed += fixedDt;
       }
     }
@@ -895,12 +972,33 @@ class ApexHorizonGame {
     this._syncSettingsHighlights();
   }
 
+  _clearTouchInputs() {
+    this.touchInput.left = false;
+    this.touchInput.right = false;
+    this.touchInput.gas = false;
+    this.touchInput.brake = false;
+    this.touchInput.nitro = false;
+    for (const id of ['ctrl-left', 'ctrl-right', 'ctrl-gas', 'ctrl-brake', 'ctrl-nitro']) {
+      document.getElementById(id)?.classList.remove('active');
+    }
+  }
+
   togglePause(forceState = null) {
     if (!this.started) return;
     this.paused = forceState !== null ? forceState : !this.paused;
+    if (this.paused) {
+      this._clearTouchInputs();
+      this.keys.clear();
+    }
     const modal = document.getElementById('pause-modal');
     if (modal) modal.classList.toggle('open', this.paused);
     this._refreshBridgeUI();
+  }
+
+  _clearToast() {
+    clearTimeout(this._toastTimer);
+    const el = document.getElementById('hud-toast');
+    if (el) el.classList.remove('show');
   }
 
   showToast(text, accent = '#ffcf68') {
@@ -931,6 +1029,10 @@ class ApexHorizonGame {
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+    });
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this._clearTouchInputs();
     });
 
     // Multi-touch frosted-glass button bindings (PointerEvents with capture so fingers never drop!)
@@ -988,7 +1090,7 @@ class ApexHorizonGame {
       const msgs = {
         race: ['6-CAR COASTAL RACE • GO!', '#ffcf68'],
         chase: ['POLICE CHASE ACTIVATED!', '#ff4d4d'],
-        taxi: ['TAXI MODE • PICK UP PASSENGER!', '#46ff98'],
+        taxi: ['TAXI MODE • CLAIM VIP PICKUP!', '#46ff98'],
       };
       const [m, c] = msgs[next];
       this.showToast(m, c);
@@ -1018,9 +1120,18 @@ class ApexHorizonGame {
     });
     document.getElementById('btn-restart')?.addEventListener('click', () => {
       this._hidePodium();
+      this._cancelRaceCountdown();
+      this._clearToast();
+      if (this.vfx) this.vfx.clearTransient();
+      if (this.supercar) {
+        this.supercar.setPassengerDoorOpen(0);
+        this.supercar.backfireTimer = 0;
+      }
       this.physics.resetToStart();
+      if (this.traffic) this.traffic.reset(this.physics.trackU);
       if (this.gameMode === 'race') {
         this.race.reset(this.physics.trackU);
+        if (this.started && !this._skipCountdown) this._startRaceCountdown();
       } else if (this.gameMode === 'chase') {
         this.police.reset(this.physics.trackU);
       } else if (this.taxi) {
@@ -1171,7 +1282,11 @@ class ApexHorizonGame {
     this._camV2.set(0, lookY, -7.5).applyQuaternion(p.worldQuat);
     this.camLookAt.copy(p.pos).add(this._camV2);
     if (this.started) {
-      this.camFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (p.nitroActive ? 6 : 0);
+      const baseFov = this.cameraMode === 'hood' ? 66 : 60;
+      const lowWarp = THREE.MathUtils.clamp(p.speedKmh / 200, 0, 1) * 4.0;
+      const highWarp = THREE.MathUtils.clamp((p.speedKmh - 200) / 140, 0, 1) * 9.0;
+      const boostWarp = (p.nitroActive || (p.boostPadTimer > 0)) ? 5.0 : 0;
+      this.camFov = baseFov + lowWarp + highWarp + boostWarp;
       this.camera.fov = this.camFov;
       this.camera.updateProjectionMatrix();
     }
@@ -1246,12 +1361,16 @@ class ApexHorizonGame {
 
     const p = this.physics;
     const isPortrait = this.camera.aspect < 1.0;
-    const speedRatio = Math.min(1, p.speedKmh / 360);
+    const speedRatio = Math.min(1, p.speedKmh / 350);
+    const boostActive = p.nitroActive || (p.boostPadTimer > 0);
     const trackTan = this.track.curve.getTangentAt(p.trackU, this._camV3).normalize();
 
-    // Dynamic FOV boost: 60 deg at rest -> 70 deg top speed -> 76 deg under N2O surge!
-    const targetFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (p.nitroActive ? 6 : 0);
-    this.camFov += (targetFov - this.camFov) * Math.min(1, dt * 6.5);
+    // Dynamic FOV warp: subtle 60->64 deg up to 200 km/h, then punchy warp 64->73 deg (>200 km/h) + 5 deg N2O/Boost Pad!
+    const baseFov = this.cameraMode === 'hood' ? 66 : 60;
+    const lowWarp = THREE.MathUtils.clamp(p.speedKmh / 200, 0, 1) * 4.0;
+    const highWarp = THREE.MathUtils.clamp((p.speedKmh - 200) / 140, 0, 1) * 9.0;
+    const targetFov = baseFov + lowWarp + highWarp + (boostActive ? 5.0 : 0);
+    this.camFov += (targetFov - this.camFov) * Math.min(1, dt * 6.8);
     this.camera.fov = this.camFov;
     this.camera.updateProjectionMatrix();
 
@@ -1285,7 +1404,7 @@ class ApexHorizonGame {
       const driftSwing = isDoorSeq ? 1.85 : THREE.MathUtils.clamp(-p.lateralSpeed * 0.08, -1.4, 1.4);
       const backDist = isDoorSeq
         ? 4.65
-        : (5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0));
+        : (5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (boostActive ? 0.55 : 0));
       const slopePitchLift = Math.max(0, -trackTan.y * 2.4);
       const height = (isDoorSeq ? 1.75 : (2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2)) + slopePitchLift;
       this._camV1.set(driftSwing, height, backDist).applyQuaternion(p.worldQuat).add(p.pos);
@@ -1306,9 +1425,9 @@ class ApexHorizonGame {
       this.camLookAt.lerp(this._camV2, Math.min(1, dt * 13.0));
     }
 
-    // Apply impact shake + subtle high-speed micro camera rumble (>190 km/h & N2O)
+    // Apply impact shake + subtle high-speed micro camera rumble (>190 km/h & N2O/Boost Pad)
     this.camShake = Math.max(0, this.camShake - dt * 2.4);
-    const highSpeedShake = THREE.MathUtils.clamp((p.speedKmh - 190) / 180, 0, 1) * 0.055 + (p.nitroActive ? 0.045 : 0);
+    const highSpeedShake = THREE.MathUtils.clamp((p.speedKmh - 190) / 160, 0, 1) * 0.055 + (boostActive ? 0.045 : 0);
     const totalShake = this.camShake + highSpeedShake;
     const microX = Math.sin(this.elapsed * 47.0) * highSpeedShake * 0.45 + (Math.random() - 0.5) * this.camShake * 0.42;
     const microY = Math.cos(this.elapsed * 59.0) * highSpeedShake * 0.38 + (Math.random() - 0.5) * this.camShake * 0.36;
@@ -1346,7 +1465,7 @@ class ApexHorizonGame {
     if (nitroRing) {
       const circ = 138.23; // 2 * PI * 22
       nitroRing.style.strokeDashoffset = String(circ * (1 - p.nitro));
-      nitroRing.style.stroke = p.nitroActive ? '#45e0ff' : '#e8be58';
+      nitroRing.style.stroke = (p.nitroActive || p.boostPadTimer > 0) ? '#45e0ff' : '#e8be58';
     }
 
     // Top World / Weather label
@@ -1409,15 +1528,16 @@ class ApexHorizonGame {
         bustFill.style.width = `${Math.round(Math.max(bust, prox * 0.85) * 100)}%`;
       }
       if (alertEl) {
+        const behindM = Math.max(1, Math.round(Number.isFinite(this.police.behindDistM) ? this.police.behindDistM : this.police.nearestDist));
         if (bust > 0.05) {
           alertEl.style.color = '#ff3848';
           alertEl.textContent = `BUSTED WARNING! ${Math.round(bust * 100)}%`;
-        } else if (prox > 0.20) {
+        } else if (behindM <= 32) {
           alertEl.style.color = Math.floor(this.elapsed * 8) % 2 === 0 ? '#ff4454' : '#4aa8ff';
-          alertEl.textContent = `PROXIMITY ALERT • ${Math.round(this.police.nearestDist)}M`;
+          alertEl.textContent = `POLICE: ${behindM}M BEHIND`;
         } else {
           alertEl.style.color = '#ffbe68';
-          alertEl.textContent = `HEAT ${this.police.wantedLevel} • PURSUIT`;
+          alertEl.textContent = `POLICE: ${behindM}M BEHIND`;
         }
       }
     } else if (isTaxi && this.taxi) {
@@ -1427,10 +1547,10 @@ class ApexHorizonGame {
       if (destEl) {
         if (ph === 'pickup') {
           destEl.style.color = '#46ff98';
-          destEl.textContent = `PICKUP • ${this.taxi.distanceM}M`;
+          destEl.textContent = `VIP PICKUP • ${this.taxi.distanceM}M`;
         } else if (ph === 'boarding') {
           destEl.style.color = '#46ff98';
-          destEl.textContent = 'BOARDING PASSENGER...';
+          destEl.textContent = 'FIRST PICKUP +$150 • BOARDING...';
         } else if (ph === 'exiting') {
           destEl.style.color = '#ffdc82';
           destEl.textContent = `ARRIVED • ${this.taxi.targetLandmark.name}`;
@@ -1445,9 +1565,9 @@ class ApexHorizonGame {
         } else if (ph === 'boarding') {
           metaEl.textContent = `DOOR OPEN • BANK $${this.taxi.cash}`;
         } else if (ph === 'exiting') {
-          metaEl.textContent = `EXITING... • BANK $${this.taxi.cash}`;
+          metaEl.textContent = `VIP PAYOUT... • BANK $${this.taxi.cash}`;
         } else {
-          metaEl.textContent = `BANK $${this.taxi.cash} • STOP IN RING • ×${this.taxi.combo}`;
+          metaEl.textContent = `VIP $${this.taxi.estFare} • ${this.taxi.estTimerSec}S • BEAT 2 CABS • $${this.taxi.cash}`;
         }
       }
     }
@@ -1457,9 +1577,10 @@ class ApexHorizonGame {
   }
 
   _formatTime(sec) {
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    const ms = Math.floor((sec % 1) * 100);
+    const safeSec = Number.isFinite(sec) && sec >= 0 ? sec : 0;
+    const m = Math.floor(safeSec / 60);
+    const s = Math.floor(safeSec % 60);
+    const ms = Math.floor((safeSec % 1) * 100);
     return `${m}:${String(s).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
   }
 
@@ -1516,7 +1637,11 @@ class ApexHorizonGame {
         } else if (this.gameMode === 'chase') {
           this.police.update(dt, this.physics, this.graphicsPreset !== 'lite');
         } else if (this.taxi) {
-          this.taxi.update(dt, this.physics);
+          this.taxi.update(dt, this.physics, darkness);
+        }
+        if (this.traffic && !inRaceGridHold) {
+          const taxiU = (this.gameMode === 'taxi' && this.taxi && this.taxi.active) ? this.taxi.targetU : -1;
+          this.traffic.update(dt, this.physics, darkness, taxiU);
         }
         const slipStr = (this.gameMode === 'race' && this.race.active) ? this.race.slipstreamStrength : 0;
         this.vfx.update(dt, this.physics, this.race.active ? this.race.rivals : null, this.camera.position, this.env.weatherMode, slipStr);
@@ -1549,13 +1674,14 @@ class ApexHorizonGame {
       this.supercar.setPassengerDoorOpen(this.taxi && this.taxi.active ? this.taxi.doorOpen : 0);
 
       // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, volumetric headlight cones, blue/violet N2O flames)
+      const visualBoost = this.physics.nitroActive || (this.physics.boostPadTimer > 0);
       this.supercar.updateVisuals(dt, {
         forwardSpeed: this.physics.forwardSpeed,
         speedKmh: this.physics.speedKmh,
         steerAngle: this.physics.steerAngle,
         braking: input.brake,
         driftSlip: this.physics.driftSlip,
-        nitroActive: this.physics.nitroActive,
+        nitroActive: visualBoost,
         grounded: this.physics.grounded,
         suspensionHeave: this.physics.suspensionHeave,
         pitchAngle: this.physics.pitchAngle,
@@ -1586,7 +1712,7 @@ class ApexHorizonGame {
         gear: this.physics.gear,
         speedKmh: this.physics.speedKmh,
         throttle: rawInput.gas ? 1 : 0,
-        nitroActive: this.physics.nitroActive,
+        nitroActive: visualBoost,
         driftSlip: this.physics.driftSlip,
         grounded: this.physics.grounded,
         inTunnel: this.physics.inTunnel,
@@ -1611,13 +1737,14 @@ class ApexHorizonGame {
 
     // Cinematic Post-Processing Render:
     // Selective HDR Bloom (threshold ~0.85 targeting taillights, N2O flames, streetlamps & sun) + God Rays + Speed Lines + Sunset Glare
-    const speedBlur = THREE.MathUtils.clamp((this.physics.speedKmh - 205) / 195, 0, 0.52);
-    const motionBlur = this.started ? Math.min(1.0, speedBlur + (this.physics.nitroActive ? 0.48 : 0)) : 0;
+    const boostVisual = this.physics.nitroActive || (this.physics.boostPadTimer > 0);
+    const speedBlur = THREE.MathUtils.clamp((this.physics.speedKmh - 200) / 160, 0, 0.54);
+    const motionBlur = this.started ? Math.min(1.0, speedBlur + (boostVisual ? 0.48 : 0)) : 0;
     const speedLines = this.started
-      ? THREE.MathUtils.clamp((this.physics.speedKmh - 200) / 150, 0, 0.72) + (this.physics.nitroActive ? 0.45 : 0)
+      ? THREE.MathUtils.clamp((this.physics.speedKmh - 200) / 135, 0, 0.78) + (boostVisual ? 0.45 : 0)
       : 0;
     const heatShimmer = this.started && this.cameraMode !== 'hood'
-      ? (this.physics.nitroActive ? 1.0 : THREE.MathUtils.clamp((this.physics.rpmNorm - 0.55) * 0.65, 0, 0.35))
+      ? (boostVisual ? 1.0 : THREE.MathUtils.clamp((this.physics.rpmNorm - 0.55) * 0.65, 0, 0.35))
       : 0;
     const { sunScreen, sunFlareVis, godRayStrength } = this._computeSunScreenParams();
 

@@ -348,5 +348,10 @@ export class MirrorPuddleSystem {
     u.uRainFactor.value = weatherMode === 'rain' ? 1.0 : 0.0;
     u.uSnowFactor.value = weatherMode === 'snow' ? 1.0 : 0.0;
     u.uVolcanoFactor.value = weatherMode === 'volcano' ? 1.0 : 0.0;
+    // Matte dry daytime asphalt vs glossy mirror puddles in NIGHT / RAIN / SUNSET / VOLCANO
+    const wetNeed = weatherMode === 'rain'
+      ? 1.0
+      : Math.max(nightFactor, sunsetFactor * 0.72, weatherMode === 'volcano' ? 0.85 : 0);
+    u.uOpacityScale.value = 0.12 + wetNeed * 0.88;
   }
 }

@@ -304,9 +304,20 @@ export class CoastalTrack {
       { uCenter: 0.935, length: 26, width: 8.4, lateralOffset: 2.3, height: 2.25 },
     ];
 
+    // Glowing single-lane Boost Pads on highway straightaways (thrilling arcade speed bursts + N2O refill!)
+    this.boostPads = [
+      { u: 0.085, lat: -3.6, length: 14, width: 3.4 },
+      { u: 0.245, lat: 3.6, length: 14, width: 3.4 },
+      { u: 0.415, lat: -3.6, length: 14, width: 3.4 },
+      { u: 0.565, lat: 3.6, length: 14, width: 3.4 },
+      { u: 0.745, lat: -3.4, length: 14, width: 3.4 },
+      { u: 0.895, lat: 3.6, length: 14, width: 3.4 },
+    ];
+
     this.emissiveFixtures = [];
     this.tunnelLights = [];
     this.roadMaterial = null;
+    this.boostPadMat = null;
 
     this._buildSpline();
     this._sampleFrames();
@@ -315,6 +326,7 @@ export class CoastalTrack {
     this._buildBridge();
     this._buildTunnel();
     this._buildJumpRamps();
+    this._buildBoostPads();
     this._buildStreetlampsAndSigns();
     this._buildStartFinishGantry();
   }
@@ -514,6 +526,43 @@ export class CoastalTrack {
         onBridge: u >= this.bridgeRange[0] && u <= this.bridgeRange[1],
       };
     }
+
+    // Zero-GC ring-buffer scratch pools for per-frame track queries (60 FPS mobile!)
+    this._framePool = Array.from({ length: 128 }, () => ({
+      u: 0,
+      pos: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      up: new THREE.Vector3(),
+      bank: 0,
+      inTunnel: false,
+      onBridge: false,
+    }));
+    this._frameCursor = 0;
+
+    this._vecPool = Array.from({ length: 128 }, () => new THREE.Vector3());
+    this._vecCursor = 0;
+
+    this._samplePool = Array.from({ length: 32 }, () => ({
+      u: 0,
+      s: 0,
+      frame: null,
+      surfacePoint: new THREE.Vector3(),
+      surfaceNormal: new THREE.Vector3(),
+      lateral: 0,
+      groundY: 0,
+      onCurb: false,
+      inTunnel: false,
+      onBridge: false,
+      onRamp: false,
+      rampSlope: 0,
+      nearRampLip: false,
+      maxLateral: 0,
+    }));
+    this._sampleCursor = 0;
+    this._tmpDelta = new THREE.Vector3();
+    this._tmpRel = new THREE.Vector3();
+    this._rampRes = { onRamp: false, height: 0, slope: 0, nearLip: false, t: 0 };
   }
 
   getFrameAtU(u) {
@@ -526,16 +575,17 @@ export class CoastalTrack {
     const f0 = this.frames[i0];
     const f1 = this.frames[i1];
 
-    return {
-      u: wrapped,
-      pos: new THREE.Vector3().lerpVectors(f0.pos, f1.pos, alpha),
-      tangent: new THREE.Vector3().lerpVectors(f0.tangent, f1.tangent, alpha).normalize(),
-      right: new THREE.Vector3().lerpVectors(f0.right, f1.right, alpha).normalize(),
-      up: new THREE.Vector3().lerpVectors(f0.up, f1.up, alpha).normalize(),
-      bank: f0.bank * (1 - alpha) + f1.bank * alpha,
-      inTunnel: f0.inTunnel,
-      onBridge: f0.onBridge,
-    };
+    const out = this._framePool[this._frameCursor];
+    this._frameCursor = (this._frameCursor + 1) & 127;
+    out.u = wrapped;
+    out.pos.lerpVectors(f0.pos, f1.pos, alpha);
+    out.tangent.lerpVectors(f0.tangent, f1.tangent, alpha).normalize();
+    out.right.lerpVectors(f0.right, f1.right, alpha).normalize();
+    out.up.lerpVectors(f0.up, f1.up, alpha).normalize();
+    out.bank = f0.bank * (1 - alpha) + f1.bank * alpha;
+    out.inTunnel = f0.inTunnel;
+    out.onBridge = f0.onBridge;
+    return out;
   }
 
   // Unified 3D Track Spline API (arc-length s in meters -> exact road/curb/ramp geometry)
@@ -549,7 +599,9 @@ export class CoastalTrack {
 
   getTrackPoint(s, lateral = 0) {
     const f = this.getFrameAtU(this.sToU(s));
-    const pt = f.pos.clone().addScaledVector(f.right, lateral);
+    const pt = this._vecPool[this._vecCursor];
+    this._vecCursor = (this._vecCursor + 1) & 127;
+    pt.copy(f.pos).addScaledVector(f.right, lateral);
     const extraY = this._evalSurfaceOffset(f.u, lateral);
     if (extraY > 0) pt.addScaledVector(f.up, extraY);
     return pt;
@@ -557,20 +609,22 @@ export class CoastalTrack {
 
   getTrackHeight(s, lateral = 0) {
     const f = this.getFrameAtU(this.sToU(s));
-    const pt = f.pos.clone().addScaledVector(f.right, lateral);
     const extraY = this._evalSurfaceOffset(f.u, lateral);
-    return pt.y + extraY * f.up.y;
+    return f.pos.y + f.right.y * lateral + extraY * f.up.y;
   }
 
   getTrackNormal(s, lateral = 0) {
     const u = this.sToU(s);
     const f = this.getFrameAtU(u);
     const rampInfo = this._evalRamp(u, lateral);
+    const n = this._vecPool[this._vecCursor];
+    this._vecCursor = (this._vecCursor + 1) & 127;
+    n.copy(f.up);
     if (rampInfo.onRamp && rampInfo.slope > 0.001) {
       // Tilt surface normal backward along ramp incline so car pitches up smoothly
-      return f.up.clone().addScaledVector(f.tangent, -rampInfo.slope).normalize();
+      n.addScaledVector(f.tangent, -rampInfo.slope).normalize();
     }
-    return f.up.clone();
+    return n;
   }
 
   _evalSurfaceOffset(u, lateral) {
@@ -586,7 +640,9 @@ export class CoastalTrack {
   }
 
   _evalRamp(u, lateral) {
-    for (const ramp of this.ramps) {
+    const res = this._rampRes;
+    for (let i = 0; i < this.ramps.length; i++) {
+      const ramp = this.ramps[i];
       let du = u - ramp.uCenter;
       if (du > 0.5) du -= 1;
       if (du < -0.5) du += 1;
@@ -596,16 +652,24 @@ export class CoastalTrack {
         if (Math.abs(lateral - ramp.lateralOffset) <= ramp.width * 0.5 + 0.2) {
           const t = (distAlong + halfLen) / ramp.length; // 0 at ramp start -> 1 at launch lip
           // Smooth concave ski-jump profile for cinematic airtime
-          const h = ramp.height * Math.pow(t, 1.35);
-          const slope = (ramp.height * 1.35 * Math.pow(Math.max(0.05, t), 0.35)) / ramp.length;
-          return { onRamp: true, height: h, slope, nearLip: t > 0.88, t };
+          res.onRamp = true;
+          res.height = ramp.height * Math.pow(t, 1.35);
+          res.slope = (ramp.height * 1.35 * Math.pow(Math.max(0.05, t), 0.35)) / ramp.length;
+          res.nearLip = t > 0.88;
+          res.t = t;
+          return res;
         }
       }
     }
-    return { onRamp: false, height: 0, slope: 0, nearLip: false, t: 0 };
+    res.onRamp = false;
+    res.height = 0;
+    res.slope = 0;
+    res.nearLip = false;
+    res.t = 0;
+    return res;
   }
 
-  // Fast spatial query used every physics tick by player and AI vehicles
+  // Fast spatial query used every physics tick by player and AI vehicles (zero allocations!)
   sampleAtPosition(pos, uHint = null) {
     const N = this.samplesCount;
     let bestIdx = 0;
@@ -646,14 +710,17 @@ export class CoastalTrack {
 
     // Refine continuous u along the tangent of bestIdx
     const fBase = this.frames[bestIdx];
-    const delta = new THREE.Vector3().subVectors(pos, fBase.pos);
+    const delta = this._tmpDelta.subVectors(pos, fBase.pos);
     const along = delta.dot(fBase.tangent);
     const uExact = (((fBase.u + along / this.totalLength) % 1) + 1) % 1;
     const frame = this.getFrameAtU(uExact);
 
-    const rel = new THREE.Vector3().subVectors(pos, frame.pos);
+    const rel = this._tmpRel.subVectors(pos, frame.pos);
     const lateral = rel.dot(frame.right);
-    const surfacePoint = frame.pos.clone().addScaledVector(frame.right, lateral);
+
+    const out = this._samplePool[this._sampleCursor];
+    this._sampleCursor = (this._sampleCursor + 1) & 31;
+    out.surfacePoint.copy(frame.pos).addScaledVector(frame.right, lateral);
 
     const absLat = Math.abs(lateral);
     const curbRise = absLat > this.halfWidth
@@ -661,32 +728,30 @@ export class CoastalTrack {
       : 0;
     const rampInfo = this._evalRamp(uExact, lateral);
     const rampRise = rampInfo.onRamp ? rampInfo.height + 0.06 : 0;
-    const groundY = surfacePoint.y + Math.max(curbRise, rampRise) * frame.up.y;
+    const groundY = out.surfacePoint.y + Math.max(curbRise, rampRise) * frame.up.y;
     const onCurb = absLat > this.halfWidth - 0.45 && absLat <= this.halfWidth + this.curbWidth;
-    const surfaceNormal = rampInfo.onRamp && rampInfo.slope > 0.001
-      ? frame.up.clone().addScaledVector(frame.tangent, -rampInfo.slope).normalize()
-      : frame.up.clone();
+    out.surfaceNormal.copy(frame.up);
+    if (rampInfo.onRamp && rampInfo.slope > 0.001) {
+      out.surfaceNormal.addScaledVector(frame.tangent, -rampInfo.slope).normalize();
+    }
 
     // Guardrail face sits at halfWidth + curbWidth + 0.12 = 12.77m; keep car half-width (1.12m) strictly inside
     const railOffset = this.halfWidth + this.curbWidth + 0.12;
     const maxLateral = railOffset - 1.15;
 
-    return {
-      u: uExact,
-      s: uExact * this.totalLength,
-      frame,
-      surfacePoint,
-      surfaceNormal,
-      lateral,
-      groundY,
-      onCurb,
-      inTunnel: frame.inTunnel,
-      onBridge: frame.onBridge,
-      onRamp: rampInfo.onRamp,
-      rampSlope: rampInfo.slope,
-      nearRampLip: rampInfo.nearLip,
-      maxLateral,
-    };
+    out.u = uExact;
+    out.s = uExact * this.totalLength;
+    out.frame = frame;
+    out.lateral = lateral;
+    out.groundY = groundY;
+    out.onCurb = onCurb;
+    out.inTunnel = frame.inTunnel;
+    out.onBridge = frame.onBridge;
+    out.onRamp = rampInfo.onRamp;
+    out.rampSlope = rampInfo.slope;
+    out.nearRampLip = rampInfo.nearLip;
+    out.maxLateral = maxLateral;
+    return out;
   }
 
   _buildRoadAndCurbs() {
@@ -1440,6 +1505,72 @@ export class CoastalTrack {
     }
   }
 
+  _buildBoostPads() {
+    // Sleek animated cyan-gold chevron Boost Pads embedded flush into straightaway lanes
+    this.boostPadMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision mediump float;
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          float cx = abs(vUv.x - 0.5) * 2.0;
+          float chev = fract(vUv.y * 4.5 - uTime * 2.6 + cx * 0.65);
+          float bar = smoothstep(0.18, 0.34, chev) * (1.0 - smoothstep(0.55, 0.72, chev));
+          float rail = smoothstep(0.82, 0.94, cx);
+          float fadeEnds = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+          vec3 col = mix(vec3(0.18, 0.92, 1.35), vec3(1.15, 0.88, 0.28), rail);
+          float alpha = clamp((bar * 0.72 + rail * 0.65 + 0.12) * fadeEnds, 0.0, 0.92);
+          gl_FragColor = vec4(col * 1.45, alpha);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+    });
+
+    for (const pad of this.boostPads) {
+      const segs = 4;
+      const halfL = pad.length * 0.5;
+      const halfW = pad.width * 0.5;
+      const pos = [];
+      const uv = [];
+      const idx = [];
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const u = pad.u + ((t - 0.5) * pad.length) / this.totalLength;
+        const f = this.getFrameAtU(u);
+        const lp = f.pos.clone().addScaledVector(f.right, pad.lat - halfW).addScaledVector(f.up, 0.065);
+        const rp = f.pos.clone().addScaledVector(f.right, pad.lat + halfW).addScaledVector(f.up, 0.065);
+        pos.push(lp.x, lp.y, lp.z, rp.x, rp.y, rp.z);
+        uv.push(0, t, 1, t);
+        if (i < segs) {
+          const b = i * 2;
+          idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(idx);
+      const mesh = new THREE.Mesh(geo, this.boostPadMat);
+      mesh.renderOrder = 3;
+      this.group.add(mesh);
+    }
+  }
+
   _buildStreetlampsAndSigns() {
     const N = this.samplesCount;
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x3b424e, roughness: 0.4, metalness: 0.8 });
@@ -1687,19 +1818,34 @@ export class CoastalTrack {
       }
     }
 
+    if (this.boostPadMat) {
+      this.boostPadMat.uniforms.uTime.value = elapsed;
+    }
+
     if (this.roadMaterial) {
       if (isRain) {
-        this.roadMaterial.roughness = 0.44;
-        this.roadMaterial.envMapIntensity = 1.65;
+        this.roadMaterial.roughness = 0.42;
+        this.roadMaterial.metalness = 0.24;
+        this.roadMaterial.envMapIntensity = 1.72;
+        this.roadMaterial.color.setHex(0xffffff);
       } else if (isSnow) {
         this.roadMaterial.roughness = 0.78;
-        this.roadMaterial.envMapIntensity = 0.95;
+        this.roadMaterial.metalness = 0.06;
+        this.roadMaterial.envMapIntensity = 0.75;
+        this.roadMaterial.color.setHex(0xdde6f0);
       } else if (isVolcano) {
-        this.roadMaterial.roughness = 0.58;
+        this.roadMaterial.roughness = 0.56;
+        this.roadMaterial.metalness = 0.16;
         this.roadMaterial.envMapIntensity = 1.55;
+        this.roadMaterial.color.setHex(0xe8d0c8);
       } else {
-        this.roadMaterial.roughness = 0.72;
-        this.roadMaterial.envMapIntensity = 0.58 + nightFactor * 0.95 + sunsetFactor * 0.48;
+        // Matte dark charcoal dry DAY asphalt (roughness ~0.70, low metalness) vs glossy wet NIGHT sheen (~0.54)
+        const dryDay = Math.max(0, 1 - nightFactor - sunsetFactor * 0.65);
+        this.roadMaterial.roughness = 0.70 - nightFactor * 0.16;
+        this.roadMaterial.metalness = 0.04 + nightFactor * 0.18 + sunsetFactor * 0.08;
+        this.roadMaterial.envMapIntensity = 0.22 + nightFactor * 1.32 + sunsetFactor * 0.55;
+        const shade = Math.round(255 - dryDay * 115);
+        this.roadMaterial.color.setRGB(shade / 255, (shade + 2) / 255, (shade + 6) / 255);
       }
     }
 
