@@ -96,14 +96,17 @@ export class MirrorPuddleSystem {
     this.scene = scene;
     this.track = track;
     this.enabled = true;
-    this.texSize = 384;
+    this.texW = 384;
+    this.texH = 256;
+    this._skipDuringReflect = [];
+    this._skipPrevStates = [];
 
     this._invMat = new THREE.Matrix4();
     this._rotMat = new THREE.Matrix4();
     this._yAxis = new THREE.Vector3();
 
     this._buildPuddleMesh();
-    this._buildReflector(this.texSize);
+    this._buildReflector(this.texW, this.texH);
   }
 
   _isNearRamp(u) {
@@ -258,7 +261,7 @@ export class MirrorPuddleSystem {
     this.scene.add(this.puddleMesh);
   }
 
-  _buildReflector(size) {
+  _buildReflector(width, height) {
     if (this.reflector) {
       this.scene.remove(this.reflector);
       this.reflector.dispose();
@@ -267,8 +270,8 @@ export class MirrorPuddleSystem {
     const planeGeo = new THREE.PlaneGeometry(2, 2);
     const reflector = new Reflector(planeGeo, {
       color: 0xffffff,
-      textureWidth: size,
-      textureHeight: size,
+      textureWidth: width,
+      textureHeight: height,
       clipBias: 0.003,
       multisample: 0,
     });
@@ -282,10 +285,29 @@ export class MirrorPuddleSystem {
 
     const origBeforeRender = reflector.onBeforeRender;
     const self = this;
+    this._frameCounter = 0;
+    this._forceNextRender = true;
+
     reflector.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
       if (!self.enabled) return;
+
+      // Clean planar reflection throttling: render every 2nd frame (or 4th on dry DAY), always fresh on weather/resize/boot!
+      const stride = self.puddleMaterial.uniforms.uOpacityScale.value <= 0.16 ? 4 : 2;
+      const shouldRender = self._forceNextRender || (self._frameCounter % stride === 0);
+      self._frameCounter = (self._frameCounter + 1) & 0x7fffffff;
+      if (!shouldRender) return;
+      self._forceNextRender = false;
+
       const prevVis = self.puddleMesh.visible;
       self.puddleMesh.visible = false;
+
+      // Temporarily hide camera-space weather/particle systems that don't reflect on road puddles
+      const hidden = self._skipDuringReflect;
+      const prevStates = self._skipPrevStates;
+      for (let i = 0; i < hidden.length; i++) {
+        prevStates[i] = hidden[i].visible;
+        hidden[i].visible = false;
+      }
 
       // Ensure reflector virtual pass renders into its HalfFloat RT without double-tonemapping
       const prevTone = renderer.toneMapping;
@@ -295,6 +317,9 @@ export class MirrorPuddleSystem {
 
       renderer.toneMapping = prevTone;
       self.puddleMesh.visible = prevVis;
+      for (let i = 0; i < hidden.length; i++) {
+        hidden[i].visible = prevStates[i];
+      }
 
       // Convert reflector's local-space textureMatrix to world-space projective matrix for road puddles
       self._invMat.copy(reflector.matrixWorld).invert();
@@ -308,7 +333,16 @@ export class MirrorPuddleSystem {
     this.scene.add(reflector);
   }
 
-  setQuality(preset, isSoftware = false) {
+  setReflectionSkipObjects(objs) {
+    this._skipDuringReflect = objs.filter(Boolean);
+    this._skipPrevStates = new Array(this._skipDuringReflect.length);
+  }
+
+  invalidateReflection() {
+    this._forceNextRender = true;
+  }
+
+  setQuality(preset, isSoftware = false, viewW = window.innerWidth, viewH = window.innerHeight) {
     if (preset === 'lite') {
       this.enabled = false;
       this.puddleMesh.visible = false;
@@ -320,15 +354,26 @@ export class MirrorPuddleSystem {
     this.puddleMesh.visible = true;
     if (this.reflector) this.reflector.visible = true;
 
-    const targetSize = isSoftware ? 256 : ((preset === 'ultra' || preset === 'ultra_max') ? 384 : 256);
-    if (targetSize !== this.texSize) {
-      this.texSize = targetSize;
-      this._buildReflector(targetSize);
+    // 0.45x viewport resolution (clamped cleanly for crisp wet reflections at low mobile fill-rate cost!)
+    const scale = isSoftware ? 0.34 : (preset === 'high' ? 0.38 : 0.45);
+    const maxDim = isSoftware ? 320 : 480;
+    const targetW = Math.max(192, Math.min(maxDim, Math.round(viewW * scale)));
+    const targetH = Math.max(128, Math.min(maxDim, Math.round(viewH * scale)));
+    if (targetW !== this.texW || targetH !== this.texH) {
+      this.texW = targetW;
+      this.texH = targetH;
+      this._buildReflector(targetW, targetH);
     }
+    this._forceNextRender = true;
   }
 
   update(elapsed, playerSample, nightFactor, sunsetFactor, weatherMode = 'night') {
     if (!this.enabled || !playerSample) return;
+
+    if (this._lastWeather !== weatherMode) {
+      this._lastWeather = weatherMode;
+      this._forceNextRender = true;
+    }
 
     // Position the Reflector plane right on the road plane beneath the car / immediate foreground
     const f = playerSample.frame;

@@ -37,6 +37,28 @@ class ApexHorizonGame {
     this._sunV3 = new THREE.Vector3();
     this._sunV2 = new THREE.Vector2();
     this._sunParams = { sunScreen: this._sunV2, sunFlareVis: 0, godRayStrength: 0 };
+    this._inputBuf = { steer: 0, gas: false, brake: false, nitro: false };
+    this._zeroInput = { steer: 0, gas: false, brake: false, nitro: false };
+    this._bridgePacket = {
+      x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1,
+      speedKmh: 0, steer: 0, braking: false, nitro: false, sirens: false, trackS: 0,
+    };
+    this._carVisParams = {
+      forwardSpeed: 0, speedKmh: 0, steerAngle: 0, braking: false, driftSlip: 0,
+      nitroActive: false, grounded: true, suspensionHeave: 0, pitchAngle: 0,
+      rollAngle: 0, inTunnel: false, darkness: 1, weatherMode: 'night',
+    };
+    this._audioParams = {
+      rpmNorm: 0, gear: 1, speedKmh: 0, throttle: 0, nitroActive: false,
+      driftSlip: 0, grounded: true, inTunnel: false, onCurb: false,
+      policeActive: false, nearestCopDist: 999, nearestCopApproachSpeed: 0,
+      wantedLevel: 0, bustProgress: 0, paused: true,
+    };
+    this._postParams = {
+      elapsed: 0, bloomThreshold: 0.85, bloomStrength: 0.5, godRayStrength: 0,
+      motionBlur: 0, speedLines: 0, heatShimmer: 0, exposure: 1.08,
+      sunScreen: this._sunV2, sunFlareVis: 0, sunsetFactor: 0, bustRed: 0,
+    };
 
     // Remote multiplayer cars rendered when NAPMultiplayerBridge connects peers
     this.remoteCars = new Map();
@@ -244,6 +266,7 @@ class ApexHorizonGame {
     this.renderer.setSize(w, h, false);
     const pr = this.renderer.getPixelRatio();
     this.post.resize(Math.floor(w * pr), Math.floor(h * pr));
+    if (this.puddles) this.puddles.setQuality(this.graphicsPreset, this.isSoftwareRenderer, w, h);
   }
 
   _initWorld() {
@@ -255,6 +278,14 @@ class ApexHorizonGame {
     this.scene.add(this.supercar.root);
 
     this.vfx = new RacingVFXSystem(this.scene);
+    // Skip camera-space weather streaks/flakes/embers & tiny VFX quads during planar reflector pass
+    // (sky, moon/sun, city skyline, streetlights, bridge, cars & taillights stay 100% reflected)
+    this.puddles.setReflectionSkipObjects([
+      this.env.rainLines,
+      this.env.snowPoints,
+      this.env.emberPoints,
+      this.vfx.group,
+    ]);
 
     this._sparkPos = new THREE.Vector3();
     this._sparkUp = new THREE.Vector3(0, 1, 0);
@@ -595,6 +626,7 @@ class ApexHorizonGame {
     if (targetKey !== this.activeEnvKey && this.envMaps[targetKey]) {
       this.activeEnvKey = targetKey;
       this.scene.environment = this.envMaps[targetKey];
+      if (this.puddles) this.puddles.invalidateReflection();
     }
   }
 
@@ -628,7 +660,7 @@ class ApexHorizonGame {
     this.renderer.setSize(w, h, false);
     const pr = this.renderer.getPixelRatio();
     this.post.setQuality(preset, Math.floor(w * pr), Math.floor(h * pr));
-    if (this.puddles) this.puddles.setQuality(preset, this.isSoftwareRenderer);
+    if (this.puddles) this.puddles.setQuality(preset, this.isSoftwareRenderer, w, h);
     if (this.env && this.env.setQualityPreset) this.env.setQualityPreset(preset);
     this.needsPausedRender = true;
     this._syncSettingsHighlights();
@@ -1312,7 +1344,11 @@ class ApexHorizonGame {
     if (right) steer -= 1;
     if (steer === 0 && this.tiltEnabled) steer = this.tiltSteer;
 
-    return { steer, gas, brake, nitro };
+    this._inputBuf.steer = steer;
+    this._inputBuf.gas = gas;
+    this._inputBuf.brake = brake;
+    this._inputBuf.nitro = nitro;
+    return this._inputBuf;
   }
 
   _updateCamera(dt) {
@@ -1619,12 +1655,10 @@ class ApexHorizonGame {
       if (this.started && this._debugFreezeFramesLeft === 0) {
         this._updateRaceCountdown(dt);
       }
-      const rawInput = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
+      const rawInput = this.started ? this._getCurrentInput() : this._zeroInput;
       const inTaxiDoorSeq = Boolean(this.taxi && this.taxi.isDoorSequenceActive());
       const inRaceGridHold = Boolean(this.gameMode === 'race' && this.race && this.race.countdownActive);
-      const input = (inTaxiDoorSeq || inRaceGridHold)
-        ? { steer: 0, gas: false, brake: false, nitro: false }
-        : rawInput;
+      const input = (inTaxiDoorSeq || inRaceGridHold) ? this._zeroInput : rawInput;
       const darkness = Math.min(1, this.env.nightFactor + this.env.sunsetFactor * 0.5);
 
       if (this.started && this._debugFreezeFramesLeft === 0) {
@@ -1652,22 +1686,22 @@ class ApexHorizonGame {
         const slipStr = (this.gameMode === 'race' && this.race.active) ? this.race.slipstreamStrength : 0;
         this.vfx.update(dt, this.physics, this.race.active ? this.race.rivals : null, this.camera.position, this.env.weatherMode, slipStr);
 
-        // Broadcast local state over NAPMultiplayerBridge if connected
-        this.bridge.sendLocalState({
-          x: this.physics.pos.x,
-          y: this.physics.pos.y,
-          z: this.physics.pos.z,
-          qx: this.physics.worldQuat.x,
-          qy: this.physics.worldQuat.y,
-          qz: this.physics.worldQuat.z,
-          qw: this.physics.worldQuat.w,
-          speedKmh: this.physics.speedKmh,
-          steer: this.physics.steerAngle,
-          braking: input.brake,
-          nitro: this.physics.nitroActive,
-          sirens: false,
-          trackS: this.physics.trackU,
-        });
+        // Broadcast local state over NAPMultiplayerBridge if connected (zero-alloc packet)
+        const bp = this._bridgePacket;
+        bp.x = this.physics.pos.x;
+        bp.y = this.physics.pos.y;
+        bp.z = this.physics.pos.z;
+        bp.qx = this.physics.worldQuat.x;
+        bp.qy = this.physics.worldQuat.y;
+        bp.qz = this.physics.worldQuat.z;
+        bp.qw = this.physics.worldQuat.w;
+        bp.speedKmh = this.physics.speedKmh;
+        bp.steer = this.physics.steerAngle;
+        bp.braking = input.brake;
+        bp.nitro = this.physics.nitroActive;
+        bp.sirens = false;
+        bp.trackS = this.physics.trackU;
+        this.bridge.sendLocalState(bp);
 
         // Smoothly interpolate any connected multiplayer peer vehicles
         for (const entry of this.remoteCars.values()) {
@@ -1681,21 +1715,21 @@ class ApexHorizonGame {
 
       // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, volumetric headlight cones, blue/violet N2O flames)
       const visualBoost = this.physics.nitroActive || (this.physics.boostPadTimer > 0);
-      this.supercar.updateVisuals(dt, {
-        forwardSpeed: this.physics.forwardSpeed,
-        speedKmh: this.physics.speedKmh,
-        steerAngle: this.physics.steerAngle,
-        braking: input.brake,
-        driftSlip: this.physics.driftSlip,
-        nitroActive: visualBoost,
-        grounded: this.physics.grounded,
-        suspensionHeave: this.physics.suspensionHeave,
-        pitchAngle: this.physics.pitchAngle,
-        rollAngle: this.physics.rollAngle,
-        inTunnel: this.physics.inTunnel,
-        darkness,
-        weatherMode: this.env.weatherMode,
-      });
+      const cv = this._carVisParams;
+      cv.forwardSpeed = this.physics.forwardSpeed;
+      cv.speedKmh = this.physics.speedKmh;
+      cv.steerAngle = this.physics.steerAngle;
+      cv.braking = input.brake;
+      cv.driftSlip = this.physics.driftSlip;
+      cv.nitroActive = visualBoost;
+      cv.grounded = this.physics.grounded;
+      cv.suspensionHeave = this.physics.suspensionHeave;
+      cv.pitchAngle = this.physics.pitchAngle;
+      cv.rollAngle = this.physics.rollAngle;
+      cv.inTunnel = this.physics.inTunnel;
+      cv.darkness = darkness;
+      cv.weatherMode = this.env.weatherMode;
+      this.supercar.updateVisuals(dt, cv);
 
       this._updateCamera(dt);
       this.env.update(dt, this.elapsed, this.camera.position, this.physics.pos);
@@ -1705,31 +1739,33 @@ class ApexHorizonGame {
         this.puddles.update(this.elapsed, this.physics.lastTrackSample, this.env.nightFactor, this.env.sunsetFactor, this.env.weatherMode);
       }
 
-      // Update PMREM environment map on time-of-day mood transitions
-      this.envUpdateTimer += dt;
-      if (this.envUpdateTimer >= this.envUpdateInterval) {
-        this.envUpdateTimer = 0;
-        this._updateEnvironmentMap();
+      // Baked PMREM already swaps once per weather switch; only poll during continuous 24h auto/clock cycles
+      if (this.env.weatherMode === 'auto' || this.env.weatherMode === 'clock') {
+        this.envUpdateTimer += dt;
+        if (this.envUpdateTimer >= this.envUpdateInterval) {
+          this.envUpdateTimer = 0;
+          this._updateEnvironmentMap();
+        }
       }
 
-      // Update procedural Web Audio engine
-      this.audio.update(dt, {
-        rpmNorm: this.physics.rpmNorm,
-        gear: this.physics.gear,
-        speedKmh: this.physics.speedKmh,
-        throttle: rawInput.gas ? 1 : 0,
-        nitroActive: visualBoost,
-        driftSlip: this.physics.driftSlip,
-        grounded: this.physics.grounded,
-        inTunnel: this.physics.inTunnel,
-        onCurb: this.physics.onCurb,
-        policeActive: this.started && this.gameMode === 'chase' && this.police.isPursuitActive(),
-        nearestCopDist: this.police.nearestDist,
-        nearestCopApproachSpeed: this.police.nearestApproachSpeed,
-        wantedLevel: this.police.wantedLevel,
-        bustProgress: this.police.bustProgress,
-        paused: !this.started || this.paused,
-      });
+      // Update procedural Web Audio engine (zero-alloc params)
+      const ap = this._audioParams;
+      ap.rpmNorm = this.physics.rpmNorm;
+      ap.gear = this.physics.gear;
+      ap.speedKmh = this.physics.speedKmh;
+      ap.throttle = rawInput.gas ? 1 : 0;
+      ap.nitroActive = visualBoost;
+      ap.driftSlip = this.physics.driftSlip;
+      ap.grounded = this.physics.grounded;
+      ap.inTunnel = this.physics.inTunnel;
+      ap.onCurb = this.physics.onCurb;
+      ap.policeActive = this.started && this.gameMode === 'chase' && this.police.isPursuitActive();
+      ap.nearestCopDist = this.police.nearestDist;
+      ap.nearestCopApproachSpeed = this.police.nearestApproachSpeed;
+      ap.wantedLevel = this.police.wantedLevel;
+      ap.bustProgress = this.police.bustProgress;
+      ap.paused = !this.started || this.paused;
+      this.audio.update(dt, ap);
 
       if (this.started) {
         this._updateHUD();
@@ -1752,22 +1788,22 @@ class ApexHorizonGame {
     const heatShimmer = this.started && this.cameraMode !== 'hood'
       ? (boostVisual ? 1.0 : THREE.MathUtils.clamp((this.physics.rpmNorm - 0.55) * 0.65, 0, 0.35))
       : 0;
-    const { sunScreen, sunFlareVis, godRayStrength } = this._computeSunScreenParams();
+    const sunInfo = this._computeSunScreenParams();
 
-    this.post.render(this.scene, this.camera, {
-      elapsed: this.elapsed,
-      bloomThreshold: 0.85 + this.env.dayFactor * 0.05,
-      bloomStrength: 0.42 + this.env.sunsetFactor * 0.18 + this.env.nightFactor * 0.32 + (this.physics.inTunnel ? 0.18 : 0),
-      godRayStrength,
-      motionBlur,
-      speedLines: Math.min(1.0, speedLines),
-      heatShimmer,
-      exposure: 1.05 + this.env.nightFactor * 0.14,
-      sunScreen,
-      sunFlareVis,
-      sunsetFactor: this.env.sunsetFactor,
-      bustRed: this.gameMode === 'chase' ? this.police.bustProgress : 0,
-    });
+    const pp = this._postParams;
+    pp.elapsed = this.elapsed;
+    pp.bloomThreshold = 0.85 + this.env.dayFactor * 0.05;
+    pp.bloomStrength = 0.42 + this.env.sunsetFactor * 0.18 + this.env.nightFactor * 0.32 + (this.physics.inTunnel ? 0.18 : 0);
+    pp.godRayStrength = sunInfo.godRayStrength;
+    pp.motionBlur = motionBlur;
+    pp.speedLines = Math.min(1.0, speedLines);
+    pp.heatShimmer = heatShimmer;
+    pp.exposure = 1.05 + this.env.nightFactor * 0.14;
+    pp.sunScreen = sunInfo.sunScreen;
+    pp.sunFlareVis = sunInfo.sunFlareVis;
+    pp.sunsetFactor = this.env.sunsetFactor;
+    pp.bustRed = this.gameMode === 'chase' ? this.police.bustProgress : 0;
+    this.post.render(this.scene, this.camera, pp);
 
     if (this._debugFreezeFramesLeft > 0) {
       this._debugFreezeFramesLeft -= 1;

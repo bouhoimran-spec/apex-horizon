@@ -348,14 +348,18 @@ export class CinematicPostPipeline {
     this.renderer.clear();
     this.renderer.render(scene, camera);
 
-    // Bright extract -> bloomRT1
+    // Fullscreen quad passes overwrite 100% of pixels -> disable redundant RT clears on mobile tile GPUs!
+    const prevAutoClear = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+
+    // Bright extract -> bloomRT1 (0.5x resolution)
     this.quadMesh.material = this.brightMat;
     this.brightMat.uniforms.tDiffuse.value = this.sceneRT.texture;
-    this.brightMat.uniforms.uThreshold.value = params.bloomThreshold ?? 1.05;
+    this.brightMat.uniforms.uThreshold.value = params.bloomThreshold ?? 0.85;
     this.renderer.setRenderTarget(this.bloomRT1);
     this.renderer.render(this.quadScene, this.quadCamera);
 
-    // Screen-space volumetric God Rays pass (active in Day & Sunset when sun is visible)
+    // Screen-space volumetric God Rays pass (ONLY active in Day & Sunset when sun is visible)
     const godRayVis = params.godRayStrength ?? 0.0;
     if (godRayVis > 0.005) {
       this.quadMesh.material = this.godRayMat;
@@ -365,7 +369,7 @@ export class CinematicPostPipeline {
       this.renderer.render(this.quadScene, this.quadCamera);
     }
 
-    // Multi-pass separable Gaussian blur
+    // Separable 9-tap Gaussian blur at 0.5x resolution
     const passes = this.blurPasses || 1;
     this.quadMesh.material = this.blurMat;
     for (let p = 0; p < passes; p++) {
@@ -401,6 +405,7 @@ export class CinematicPostPipeline {
     this.quadMesh.material = this.compositeMat;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.quadScene, this.quadCamera);
+    this.renderer.autoClear = prevAutoClear;
   }
 }
 
@@ -517,6 +522,12 @@ export class RacingVFXSystem {
 
   _initSparkPool() {
     const count = 110;
+    this._dummy = new THREE.Object3D();
+    this._zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+    this._v1 = new THREE.Vector3();
+    this._v2 = new THREE.Vector3();
+    this._v3 = new THREE.Vector3();
+
     const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.48);
     // HDR emissive orange-gold spark material so selective bloom makes sparks glow intensely
     const sparkMat = new THREE.MeshBasicMaterial({
@@ -526,19 +537,22 @@ export class RacingVFXSystem {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
+    this.sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, count);
+    this.sparkInst.frustumCulled = false;
+    this.sparkInst.visible = false;
     this.sparks = [];
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(sparkGeo, sparkMat);
-      mesh.visible = false;
-      this.group.add(mesh);
+      this.sparkInst.setMatrixAt(i, this._zeroMat);
       this.sparks.push({
-        mesh,
+        pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         age: 99,
         life: 0.45,
         groundY: 0,
       });
     }
+    this.sparkInst.instanceMatrix.needsUpdate = true;
+    this.group.add(this.sparkInst);
     this.sparkCursor = 0;
   }
 
@@ -554,13 +568,15 @@ export class RacingVFXSystem {
       polygonOffset: true,
       polygonOffsetFactor: -2,
     });
-    this.skidMeshes = [];
+    this.skidInst = new THREE.InstancedMesh(geo, mat, maxMarks);
+    this.skidInst.frustumCulled = false;
+    this.skidInst.visible = false;
     for (let i = 0; i < maxMarks; i++) {
-      const m = new THREE.Mesh(geo, mat);
-      m.visible = false;
-      this.group.add(m);
-      this.skidMeshes.push(m);
+      this.skidInst.setMatrixAt(i, this._zeroMat);
     }
+    this.skidInst.instanceMatrix.needsUpdate = true;
+    this.group.add(this.skidInst);
+    this.skidCount = maxMarks;
     this.skidCursor = 0;
   }
 
@@ -574,20 +590,22 @@ export class RacingVFXSystem {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
+    this.slipInst = new THREE.InstancedMesh(geo, this.slipMat, count);
+    this.slipInst.frustumCulled = false;
+    this.slipInst.visible = false;
     this.slipStreaks = [];
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(geo, this.slipMat);
-      m.visible = false;
-      this.group.add(m);
+      this.slipInst.setMatrixAt(i, this._zeroMat);
       const side = i % 2 === 0 ? -1 : 1;
       this.slipStreaks.push({
-        mesh: m,
         lx: side * (0.45 + ((i * 37) % 100) / 100 * 1.15),
         ly: 0.42 + ((i * 53) % 100) / 100 * 0.92,
-        phase: (i / count),
+        phase: i / count,
         speed: 2.2 + ((i * 29) % 10) * 0.14,
       });
     }
+    this.slipInst.instanceMatrix.needsUpdate = true;
+    this.group.add(this.slipInst);
   }
 
   emitSmoke(worldPos, carVel, intensity = 1.0) {
@@ -631,7 +649,7 @@ export class RacingVFXSystem {
       const s = this.sparks[this.sparkCursor];
       this.sparkCursor = (this.sparkCursor + 1) % this.sparks.length;
 
-      s.mesh.position.copy(worldPos);
+      s.pos.copy(worldPos);
       s.vel.copy(baseVel).multiplyScalar(0.35);
       s.vel.addScaledVector(normalDir, 3.0 + Math.random() * 7.5);
       s.vel.x += (Math.random() - 0.5) * 6.5;
@@ -640,24 +658,27 @@ export class RacingVFXSystem {
       s.age = 0;
       s.life = 0.25 + Math.random() * 0.35;
       s.groundY = groundY;
-      s.mesh.visible = true;
     }
+    this.sparkInst.visible = true;
   }
 
   stampSkid(worldPos, carQuat) {
-    const m = this.skidMeshes[this.skidCursor];
-    this.skidCursor = (this.skidCursor + 1) % this.skidMeshes.length;
-    m.position.copy(worldPos);
-    m.position.y += 0.04;
-    m.quaternion.copy(carQuat);
-    m.visible = true;
+    const idx = this.skidCursor;
+    this.skidCursor = (this.skidCursor + 1) % this.skidCount;
+    const d = this._dummy;
+    d.position.copy(worldPos);
+    d.position.y += 0.04;
+    d.quaternion.copy(carQuat);
+    d.scale.set(1, 1, 1);
+    d.updateMatrix();
+    this.skidInst.setMatrixAt(idx, d.matrix);
+    this.skidInst.instanceMatrix.needsUpdate = true;
+    this.skidInst.visible = true;
   }
 
   clearTransient() {
-    if (this.slipStreaks) {
-      for (let i = 0; i < this.slipStreaks.length; i++) {
-        this.slipStreaks[i].mesh.visible = false;
-      }
+    if (this.slipInst) {
+      this.slipInst.visible = false;
     }
     for (let i = 0; i < this.smokeParticles.length; i++) {
       this.smokeParticles[i].age = 99;
@@ -669,11 +690,17 @@ export class RacingVFXSystem {
     }
     for (let i = 0; i < this.sparks.length; i++) {
       this.sparks[i].age = 99;
-      this.sparks[i].mesh.visible = false;
+      this.sparkInst.setMatrixAt(i, this._zeroMat);
     }
-    for (let i = 0; i < this.skidMeshes.length; i++) {
-      this.skidMeshes[i].visible = false;
+    this.sparkInst.instanceMatrix.needsUpdate = true;
+    this.sparkInst.visible = false;
+
+    for (let i = 0; i < this.skidCount; i++) {
+      this.skidInst.setMatrixAt(i, this._zeroMat);
     }
+    this.skidInst.instanceMatrix.needsUpdate = true;
+    this.skidInst.visible = false;
+
     this.smokeEmitAccum = 0;
     this.sprayEmitAccum = 0;
     this.rivalSprayAccum = 0;
@@ -681,17 +708,13 @@ export class RacingVFXSystem {
   }
 
   update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night', slipstreamStrength = 0) {
-    if (!this._v1) {
-      this._v1 = new THREE.Vector3();
-      this._v2 = new THREE.Vector3();
-      this._v3 = new THREE.Vector3();
-    }
     const v1 = this._v1;
     const v2 = this._v2;
     const v3 = this._v3;
+    const d = this._dummy;
 
-    // 0. Visible Slipstream Wind-Draft Ribbon Lines streaming past the player car when drafting a rival!
-    if (this.slipStreaks && this.slipMat) {
+    // 0. Batched Slipstream Wind-Draft Ribbon Lines (1 single InstancedMesh draw call!)
+    if (this.slipInst && this.slipMat) {
       if (slipstreamStrength > 0.05) {
         this.slipClock += dt;
         this.slipMat.opacity = Math.min(0.55, slipstreamStrength * 0.55);
@@ -700,20 +723,21 @@ export class RacingVFXSystem {
           const prog = (this.slipClock * st.speed + st.phase) % 1.0;
           const lz = -13.5 + prog * 18.0; // flows from ahead of nose past rear wing
           v1.set(st.lx, st.ly, lz).applyQuaternion(player.worldQuat).add(player.pos);
-          st.mesh.position.copy(v1);
-          st.mesh.quaternion.copy(player.worldQuat);
+          d.position.copy(v1);
+          d.quaternion.copy(player.worldQuat);
           const archFade = Math.sin(prog * Math.PI);
-          st.mesh.scale.set(1.0, 1.0, 0.5 + archFade * 1.15);
-          st.mesh.visible = true;
+          d.scale.set(1.0, 1.0, 0.5 + archFade * 1.15);
+          d.updateMatrix();
+          this.slipInst.setMatrixAt(i, d.matrix);
         }
-      } else {
-        for (let i = 0; i < this.slipStreaks.length; i++) {
-          this.slipStreaks[i].mesh.visible = false;
-        }
+        this.slipInst.instanceMatrix.needsUpdate = true;
+        this.slipInst.visible = true;
+      } else if (this.slipInst.visible) {
+        this.slipInst.visible = false;
       }
     }
 
-    // 1. Emit rear tire drift smoke & persistent dark skid marks
+    // 1. Emit rear tire drift smoke & persistent dark skid marks (1 batched InstancedMesh!)
     if (player.grounded && player.driftSlip > 0.24 && player.speedKmh > 32) {
       this.smokeEmitAccum += dt * (28 * player.driftSlip);
       this.skidEmitAccum += dt * (player.speedKmh * 0.36);
@@ -783,7 +807,8 @@ export class RacingVFXSystem {
     }
 
     // Update smoke pool
-    for (const p of this.smokeParticles) {
+    for (let i = 0; i < this.smokeParticles.length; i++) {
+      const p = this.smokeParticles[i];
       if (p.age >= p.life) continue;
       p.age += dt;
       if (p.age >= p.life) {
@@ -799,7 +824,8 @@ export class RacingVFXSystem {
     }
 
     // Update wet-road water spray pool
-    for (const p of this.sprayParticles) {
+    for (let i = 0; i < this.sprayParticles.length; i++) {
+      const p = this.sprayParticles[i];
       if (p.age >= p.life) continue;
       p.age += dt;
       if (p.age >= p.life) {
@@ -813,24 +839,34 @@ export class RacingVFXSystem {
       p.sprite.material.opacity = (1 - t) * (1 - t) * p.baseOpacity;
     }
 
-    // Update spark pool with gravity & asphalt bounce (zero Vector3 clone per spark!)
-    for (const s of this.sparks) {
-      if (s.age >= s.life) continue;
-      s.age += dt;
-      if (s.age >= s.life) {
-        s.mesh.visible = false;
-        continue;
+    // Update batched InstancedMesh spark pool (1 draw call for all 110 sparks, zero allocations!)
+    if (this.sparkInst.visible) {
+      let anySparkAlive = false;
+      for (let i = 0; i < this.sparks.length; i++) {
+        const s = this.sparks[i];
+        if (s.age >= s.life) continue;
+        s.age += dt;
+        if (s.age >= s.life) {
+          this.sparkInst.setMatrixAt(i, this._zeroMat);
+          continue;
+        }
+        anySparkAlive = true;
+        s.vel.y -= 24.0 * dt;
+        s.pos.addScaledVector(s.vel, dt);
+        if (s.pos.y < s.groundY) {
+          s.pos.y = s.groundY;
+          s.vel.y = Math.abs(s.vel.y) * 0.45;
+        }
+        d.position.copy(s.pos);
+        v1.copy(s.pos).add(s.vel);
+        d.lookAt(v1);
+        const fade = 1 - s.age / s.life;
+        d.scale.set(fade, fade, 0.4 + fade * 0.9);
+        d.updateMatrix();
+        this.sparkInst.setMatrixAt(i, d.matrix);
       }
-      s.vel.y -= 24.0 * dt;
-      s.mesh.position.addScaledVector(s.vel, dt);
-      if (s.mesh.position.y < s.groundY) {
-        s.mesh.position.y = s.groundY;
-        s.vel.y = Math.abs(s.vel.y) * 0.45;
-      }
-      v1.copy(s.mesh.position).add(s.vel);
-      s.mesh.lookAt(v1);
-      const fade = 1 - s.age / s.life;
-      s.mesh.scale.set(fade, fade, 0.4 + fade * 0.9);
+      this.sparkInst.instanceMatrix.needsUpdate = true;
+      this.sparkInst.visible = anySparkAlive;
     }
   }
 }

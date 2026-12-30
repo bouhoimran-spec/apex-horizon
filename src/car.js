@@ -306,68 +306,144 @@ export const SUPERCAR_PAINTS = {
   },
 };
 
-function createMultiSpokeWheel(isFront, rimMat, tireMat, discMat, caliperMat, hubColor = 0xdca83b) {
+const _wheelGeoCache = new Map();
+let _sharedDrumMat = null;
+
+function _mergeStaticGeometries(geos) {
+  let totalVerts = 0;
+  let totalIdx = 0;
+  for (let i = 0; i < geos.length; i++) {
+    const g = geos[i];
+    totalVerts += g.attributes.position.count;
+    totalIdx += g.index ? g.index.count : g.attributes.position.count;
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = new Uint16Array(totalIdx);
+  let vOff = 0;
+  let iOff = 0;
+  for (let i = 0; i < geos.length; i++) {
+    const g = geos[i];
+    const pos = g.attributes.position.array;
+    const norm = g.attributes.normal.array;
+    const uv = g.attributes.uv.array;
+    const vCount = g.attributes.position.count;
+    positions.set(pos, vOff * 3);
+    normals.set(norm, vOff * 3);
+    uvs.set(uv, vOff * 2);
+    if (g.index) {
+      const idx = g.index.array;
+      for (let k = 0; k < idx.length; k++) indices[iOff + k] = idx[k] + vOff;
+      iOff += idx.length;
+    } else {
+      for (let k = 0; k < vCount; k++) indices[iOff + k] = vOff + k;
+      iOff += vCount;
+    }
+    vOff += vCount;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  return merged;
+}
+
+function _getWheelGeometries(isFront) {
+  const key = isFront ? 'F' : 'R';
+  if (_wheelGeoCache.has(key)) return _wheelGeoCache.get(key);
+
   const wheelRadius = isFront ? 0.36 : 0.385;
   const tireWidth = isFront ? 0.29 : 0.35;
+
+  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, tireWidth, 24);
+  tireGeo.rotateZ(Math.PI * 0.5);
+
+  const barrelGeo = new THREE.CylinderGeometry(wheelRadius * 0.72, wheelRadius * 0.72, tireWidth + 0.015, 22, 1, true);
+  barrelGeo.rotateZ(Math.PI * 0.5);
+
+  const drumGeo = new THREE.CylinderGeometry(wheelRadius * 0.67, wheelRadius * 0.67, tireWidth * 0.88, 18);
+  drumGeo.rotateZ(Math.PI * 0.5);
+
+  // Forged 5-twin-Y-spoke alloy wheel face (20 spokes merged into 1 single static draw call!)
+  const spokeCount = 5;
+  const spokeLen = wheelRadius * 0.67;
+  const spokeParts = [];
+  const mat4 = new THREE.Matrix4();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const posV = new THREE.Vector3();
+  const oneV = new THREE.Vector3(1, 1, 1);
+
+  for (let i = 0; i < spokeCount; i++) {
+    const baseAngle = (i / spokeCount) * Math.PI * 2;
+    for (const sgn of [-1, 1]) {
+      const ang = baseAngle + sgn * 0.17;
+      const rMid = spokeLen * 0.52;
+      euler.set(-ang - sgn * 0.16, 0, 0);
+      quat.setFromEuler(euler);
+      for (const xSide of [tireWidth * 0.44, -tireWidth * 0.44]) {
+        const g = new THREE.BoxGeometry(0.032, spokeLen, 0.028);
+        posV.set(xSide, Math.cos(ang) * rMid, Math.sin(ang) * rMid);
+        mat4.compose(posV, quat, oneV);
+        g.applyMatrix4(mat4);
+        spokeParts.push(g);
+      }
+    }
+  }
+  const spokesGeo = _mergeStaticGeometries(spokeParts);
+
+  const hubGeo = new THREE.CylinderGeometry(0.055, 0.068, tireWidth + 0.04, 8);
+  hubGeo.rotateZ(Math.PI * 0.5);
+
+  const discGeo = new THREE.CylinderGeometry(wheelRadius * 0.54, wheelRadius * 0.54, 0.045, 20);
+  discGeo.rotateZ(Math.PI * 0.5);
+
+  const calGeo = new THREE.BoxGeometry(0.11, wheelRadius * 0.34, 0.15);
+
+  const pack = { wheelRadius, tireWidth, tireGeo, barrelGeo, drumGeo, spokesGeo, hubGeo, discGeo, calGeo };
+  _wheelGeoCache.set(key, pack);
+  return pack;
+}
+
+function createMultiSpokeWheel(isFront, rimMat, tireMat, discMat, caliperMat, hubColor = 0xdca83b) {
+  const g = _getWheelGeometries(isFront);
+  const wheelRadius = g.wheelRadius;
+  if (!_sharedDrumMat) {
+    _sharedDrumMat = new THREE.MeshStandardMaterial({ color: 0x0c0e12, roughness: 0.6, metalness: 0.5 });
+  }
 
   const steerPivot = new THREE.Group();
   const spinGroup = new THREE.Group();
   steerPivot.add(spinGroup);
 
   // Outer rubber tire
-  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, tireWidth, 24);
-  tireGeo.rotateZ(Math.PI * 0.5);
-  const tire = new THREE.Mesh(tireGeo, tireMat);
+  const tire = new THREE.Mesh(g.tireGeo, tireMat);
   tire.castShadow = true;
   spinGroup.add(tire);
 
   // Outer metallic barrel rim lip
-  const barrelGeo = new THREE.CylinderGeometry(wheelRadius * 0.72, wheelRadius * 0.72, tireWidth + 0.015, 22, 1, true);
-  barrelGeo.rotateZ(Math.PI * 0.5);
-  const barrel = new THREE.Mesh(barrelGeo, rimMat);
+  const barrel = new THREE.Mesh(g.barrelGeo, rimMat);
   spinGroup.add(barrel);
 
   // Dark inner rim drum
-  const drumMat = new THREE.MeshStandardMaterial({ color: 0x0c0e12, roughness: 0.6, metalness: 0.5 });
-  const drumGeo = new THREE.CylinderGeometry(wheelRadius * 0.67, wheelRadius * 0.67, tireWidth * 0.88, 18);
-  drumGeo.rotateZ(Math.PI * 0.5);
-  spinGroup.add(new THREE.Mesh(drumGeo, drumMat));
+  spinGroup.add(new THREE.Mesh(g.drumGeo, _sharedDrumMat));
 
-  // Forged 5-twin-Y-spoke alloy wheel face (10 crisp spokes)
-  const spokeCount = 5;
-  const spokeLen = wheelRadius * 0.67;
-  const spokeGeo = new THREE.BoxGeometry(0.032, spokeLen, 0.028);
-  for (let i = 0; i < spokeCount; i++) {
-    const baseAngle = (i / spokeCount) * Math.PI * 2;
-    for (const sgn of [-1, 1]) {
-      const ang = baseAngle + sgn * 0.17;
-      const spoke = new THREE.Mesh(spokeGeo, rimMat);
-      const rMid = spokeLen * 0.52;
-      spoke.position.set(0, Math.cos(ang) * rMid, Math.sin(ang) * rMid);
-      spoke.rotation.x = -ang - sgn * 0.16;
-      const spokeL = spoke.clone();
-      spokeL.position.x = tireWidth * 0.44;
-      const spokeR = spoke.clone();
-      spokeR.position.x = -tireWidth * 0.44;
-      spinGroup.add(spokeL, spokeR);
-    }
-  }
+  // Forged 5-twin-Y-spoke alloy wheel face (single merged draw call)
+  spinGroup.add(new THREE.Mesh(g.spokesGeo, rimMat));
 
   // Center lock hub nut
   const hubMat = new THREE.MeshStandardMaterial({ color: hubColor, metalness: 0.92, roughness: 0.18 });
-  const hubGeo = new THREE.CylinderGeometry(0.055, 0.068, tireWidth + 0.04, 8);
-  hubGeo.rotateZ(Math.PI * 0.5);
-  spinGroup.add(new THREE.Mesh(hubGeo, hubMat));
+  spinGroup.add(new THREE.Mesh(g.hubGeo, hubMat));
 
   // Visible slotted Brake Disc Rotor (spins with wheel, glows red-orange under heavy braking)
-  const discGeo = new THREE.CylinderGeometry(wheelRadius * 0.54, wheelRadius * 0.54, 0.045, 20);
-  discGeo.rotateZ(Math.PI * 0.5);
-  const disc = new THREE.Mesh(discGeo, discMat);
+  const disc = new THREE.Mesh(g.discGeo, discMat);
   spinGroup.add(disc);
 
   // Visible stationary Brake Caliper (mounted to steerPivot so it does NOT spin)
-  const calGeo = new THREE.BoxGeometry(0.11, wheelRadius * 0.34, 0.15);
-  const caliper = new THREE.Mesh(calGeo, caliperMat);
+  const caliper = new THREE.Mesh(g.calGeo, caliperMat);
   caliper.position.set(0, wheelRadius * 0.14, isFront ? -wheelRadius * 0.36 : wheelRadius * 0.36);
   steerPivot.add(caliper);
 

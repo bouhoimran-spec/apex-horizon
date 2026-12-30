@@ -1141,8 +1141,11 @@ export class CoastalTrack {
 
       this.group.add(towerGroup);
 
-      // Cable-stay fan to deck before and after pylon (anchored cleanly into outer bridge deck slab)
+      // Cable-stay fan to deck before and after pylon (batched into 1 InstancedMesh across all towers!)
       const cableCount = 6;
+      if (!this._bridgeCableMatrices) this._bridgeCableMatrices = [];
+      const cableDummy = new THREE.Object3D();
+      const yAxis = new THREE.Vector3(0, 1, 0);
       for (const side of [-1, 1]) {
         const anchorTop = f.pos.clone()
           .addScaledVector(flatRight, side * (pylonHalf - 0.2))
@@ -1159,13 +1162,29 @@ export class CoastalTrack {
             const topPt = anchorTop.clone().add(new THREE.Vector3(0, -k * 3.6, 0));
             const diff = new THREE.Vector3().subVectors(anchorDeck, topPt);
             const len = diff.length();
-            const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, len, 6), cableMat);
-            cable.position.copy(topPt).addScaledVector(diff, 0.5);
-            cable.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), diff.normalize());
-            this.group.add(cable);
+            cableDummy.position.copy(topPt).addScaledVector(diff, 0.5);
+            cableDummy.quaternion.setFromUnitVectors(yAxis, diff.normalize());
+            cableDummy.scale.set(1, len, 1);
+            cableDummy.updateMatrix();
+            this._bridgeCableMatrices.push(cableDummy.matrix.clone());
           }
         }
       }
+    }
+
+    if (this._bridgeCableMatrices && this._bridgeCableMatrices.length > 0) {
+      const unitCableGeo = new THREE.CylinderGeometry(0.085, 0.085, 1, 6);
+      const cableInst = new THREE.InstancedMesh(unitCableGeo, cableMat, this._bridgeCableMatrices.length);
+      for (let i = 0; i < this._bridgeCableMatrices.length; i++) {
+        cableInst.setMatrixAt(i, this._bridgeCableMatrices[i]);
+      }
+      cableInst.instanceMatrix.needsUpdate = true;
+      cableInst.castShadow = false;
+      cableInst.receiveShadow = false;
+      cableInst.matrixAutoUpdate = false;
+      cableInst.updateMatrix();
+      this.group.add(cableInst);
+      this._bridgeCableMatrices = null;
     }
   }
 

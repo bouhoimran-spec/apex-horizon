@@ -967,17 +967,19 @@ export class CoastalEnvironment {
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0x88b4ff, 0.82);
-    this.sunLight.position.set(160, 180, -140);
+    this.sunLight.position.set(110, 130, -95);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 420;
-    const d = 95;
+    // Tight shadow frustum centered strictly on player car & nearby rivals (zero distant skyscraper shadow cost + 2.5x sharper texels!)
+    this.sunLight.shadow.camera.near = 35;
+    this.sunLight.shadow.camera.far = 210;
+    const d = 38;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -1208,80 +1210,93 @@ export class CoastalEnvironment {
     }
 
     const baseY = 6.5;
+    const dummy = new THREE.Object3D();
+    const buildingBatches = buildingMats.map(() => []);
+    const concreteMats = [];
+    const roofMats = [];
+    const neonBatches = neonMats.map(() => []);
+    const spireMats = [];
+    const beaconBatches = this.beaconMaterials.map(() => []);
+
+    const pushBox = (list, x, y, z, sx, sy, sz) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      list.push(dummy.matrix.clone());
+    };
+
     for (let idx = 0; idx < candidates.length; idx++) {
       const b = candidates[idx];
       const clearance = Math.max(b.w, b.d) * 0.65 + 21;
       if (!this._isClearOfTrack(b.x, b.z, clearance)) continue;
 
-      const mat = buildingMats[idx % buildingMats.length];
-      const bGroup = new THREE.Group();
-      bGroup.position.set(b.x, baseY, b.z);
+      const matBatch = buildingBatches[idx % buildingMats.length];
 
       // Podium ground-floor base with subtle setback
       const podiumH = 8.5;
-      const podium = new THREE.Mesh(new THREE.BoxGeometry(b.w + 1.8, podiumH, b.d + 1.8), mat);
-      podium.position.y = podiumH * 0.5;
-      bGroup.add(podium);
-
-      const podiumLedge = new THREE.Mesh(new THREE.BoxGeometry(b.w + 2.4, 0.9, b.d + 2.4), concreteMat);
-      podiumLedge.position.y = podiumH + 0.45;
-      bGroup.add(podiumLedge);
+      pushBox(matBatch, b.x, baseY + podiumH * 0.5, b.z, b.w + 1.8, podiumH, b.d + 1.8);
+      pushBox(concreteMats, b.x, baseY + podiumH + 0.45, b.z, b.w + 2.4, 0.9, b.d + 2.4);
 
       // Main glass curtain-wall tower shaft
       const shaftH = b.h - podiumH;
-      const shaft = new THREE.Mesh(new THREE.BoxGeometry(b.w, shaftH, b.d), mat);
-      shaft.position.y = podiumH + shaftH * 0.5;
-      bGroup.add(shaft);
+      pushBox(matBatch, b.x, baseY + podiumH + shaftH * 0.5, b.z, b.w, shaftH, b.d);
 
       // Multi-tier architectural setbacks, rooftop HVAC penthouses, antennas & blinking red beacons
       let topY = b.h;
       if (b.h > 85) {
         const tier1H = b.h * 0.22;
-        const tier1 = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.74, tier1H, b.d * 0.74), mat);
-        tier1.position.y = b.h + tier1H * 0.5;
-        bGroup.add(tier1);
-
-        const cap1 = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.76, 1.0, b.d * 0.76), this.roofMaterial);
-        cap1.position.y = b.h + tier1H + 0.5;
-        bGroup.add(cap1);
-
-        const stripMat = neonMats[idx % neonMats.length];
-        const band = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.77, 0.75, b.d * 0.77), stripMat);
-        band.position.y = b.h + tier1H - 1.1;
-        bGroup.add(band);
+        pushBox(matBatch, b.x, baseY + b.h + tier1H * 0.5, b.z, b.w * 0.74, tier1H, b.d * 0.74);
+        pushBox(roofMats, b.x, baseY + b.h + tier1H + 0.5, b.z, b.w * 0.76, 1.0, b.d * 0.76);
+        pushBox(neonBatches[idx % neonMats.length], b.x, baseY + b.h + tier1H - 1.1, b.z, b.w * 0.77, 0.75, b.d * 0.77);
 
         topY = b.h + tier1H + 1.0;
 
         if (b.h > 118) {
           const spireH = 22 + (idx % 3) * 8;
-          const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.48, spireH, 6), this.roofMaterial);
-          spire.position.y = topY + spireH * 0.5;
-          bGroup.add(spire);
-
-          const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.62, 8, 8), this.beaconMaterials[idx % this.beaconMaterials.length]);
-          beacon.position.y = topY + spireH + 0.45;
-          bGroup.add(beacon);
+          pushBox(spireMats, b.x, baseY + topY + spireH * 0.5, b.z, 1, spireH, 1);
+          pushBox(beaconBatches[idx % this.beaconMaterials.length], b.x, baseY + topY + spireH + 0.45, b.z, 1, 1, 1);
         }
       } else {
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.8, 1.5, b.d + 0.8), this.roofMaterial);
-        cap.position.y = b.h + 0.75;
-        bGroup.add(cap);
-
-        const hvac = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.42, 3.2, b.d * 0.36), concreteMat);
-        hvac.position.set(b.w * 0.12, b.h + 2.8, 0);
-        bGroup.add(hvac);
+        pushBox(roofMats, b.x, baseY + b.h + 0.75, b.z, b.w + 0.8, 1.5, b.d + 0.8);
+        pushBox(concreteMats, b.x + b.w * 0.12, baseY + b.h + 2.8, b.z, b.w * 0.42, 3.2, b.d * 0.36);
       }
 
       // Recessed architectural balcony slabs on waterfront hero towers
       if (b.hero) {
         for (let bh = 18; bh < b.h - 8; bh += 12) {
-          const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.52, b.d * 0.88), concreteMat);
-          ledge.position.set(b.w * 0.5 + 0.55, bh, 0);
-          bGroup.add(ledge);
+          pushBox(concreteMats, b.x + b.w * 0.5 + 0.55, baseY + bh, b.z, 1.3, 0.52, b.d * 0.88);
         }
       }
+    }
 
-      this.group.add(bGroup);
+    const addInstancedBatch = (geo, mat, matrices) => {
+      if (matrices.length === 0) return;
+      const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) inst.setMatrixAt(i, matrices[i]);
+      inst.instanceMatrix.needsUpdate = true;
+      inst.castShadow = false;
+      inst.receiveShadow = false;
+      inst.matrixAutoUpdate = false;
+      inst.updateMatrix();
+      this.group.add(inst);
+    };
+
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const unitSpireGeo = new THREE.CylinderGeometry(0.14, 0.48, 1, 6);
+    const unitBeaconGeo = new THREE.SphereGeometry(0.62, 8, 8);
+
+    for (let v = 0; v < buildingMats.length; v++) {
+      addInstancedBatch(unitBoxGeo, buildingMats[v], buildingBatches[v]);
+    }
+    addInstancedBatch(unitBoxGeo, concreteMat, concreteMats);
+    addInstancedBatch(unitBoxGeo, this.roofMaterial, roofMats);
+    for (let n = 0; n < neonMats.length; n++) {
+      addInstancedBatch(unitBoxGeo, neonMats[n], neonBatches[n]);
+    }
+    addInstancedBatch(unitSpireGeo, this.roofMaterial, spireMats);
+    for (let b = 0; b < this.beaconMaterials.length; b++) {
+      addInstancedBatch(unitBeaconGeo, this.beaconMaterials[b], beaconBatches[b]);
     }
   }
 
@@ -1678,11 +1693,22 @@ export class CoastalEnvironment {
     }
   }
 
+  _blendRGB(out, c1, w1, c2, w2, c3, w3) {
+    out.setRGB(
+      c1.r * w1 + c2.r * w2 + c3.r * w3,
+      c1.g * w1 + c2.g * w2 + c3.g * w3,
+      c1.b * w1 + c2.b * w2 + c3.b * w3
+    );
+    return out;
+  }
+
   update(dt, elapsed, cameraPos, playerPos) {
     const mode = this.weatherMode;
     const isRain = mode === 'rain';
     const isSnow = mode === 'snow';
     const isVolcano = mode === 'volcano';
+    const weatherChanged = this._lastAppliedWeather !== mode;
+    this._lastAppliedWeather = mode;
     const c = this._c;
 
     if (mode === 'auto') {
@@ -1718,15 +1744,6 @@ export class CoastalEnvironment {
       this.lightningFlash = 0;
     }
 
-    const blendRGB = (out, c1, w1, c2, w2, c3, w3) => {
-      out.setRGB(
-        c1.r * w1 + c2.r * w2 + c3.r * w3,
-        c1.g * w1 + c2.g * w2 + c3.g * w3,
-        c1.b * w1 + c2.b * w2 + c3.b * w3
-      );
-      return out;
-    };
-
     // 1. Update Sky Dome
     this.skyMesh.position.copy(cameraPos);
     this.skyUniforms.uTime.value = elapsed;
@@ -1741,7 +1758,7 @@ export class CoastalEnvironment {
     this.skyUniforms.uLightning.value = this.lightningFlash;
 
     // 2. Cohesive Fog & Atmosphere Colors (zero allocations!)
-    const fogColor = blendRGB(c.fogOut, c.fogDay, this.dayFactor, c.fogSunset, this.sunsetFactor, c.fogNight, this.nightFactor);
+    const fogColor = this._blendRGB(c.fogOut, c.fogDay, this.dayFactor, c.fogSunset, this.sunsetFactor, c.fogNight, this.nightFactor);
     let fogDensity = 0.00054 * this.dayFactor + 0.00080 * this.sunsetFactor + 0.00032 * this.nightFactor;
 
     if (isRain) {
@@ -1772,12 +1789,12 @@ export class CoastalEnvironment {
 
     c.skyHorizNight.setHex(isSnow ? 0x162c42 : (isRain ? 0x101a28 : 0x040a18));
     c.skyZenNight.setHex(isSnow ? 0x061022 : 0x01030a);
-    blendRGB(this.oceanUniforms.uSkyHorizon.value, c.skyHorizDay, this.dayFactor, c.skyHorizSunset, this.sunsetFactor, c.skyHorizNight, this.nightFactor);
-    blendRGB(this.oceanUniforms.uSkyZenith.value, c.skyZenDay, this.dayFactor, c.skyZenSunset, this.sunsetFactor, c.skyZenNight, this.nightFactor);
+    this._blendRGB(this.oceanUniforms.uSkyHorizon.value, c.skyHorizDay, this.dayFactor, c.skyHorizSunset, this.sunsetFactor, c.skyHorizNight, this.nightFactor);
+    this._blendRGB(this.oceanUniforms.uSkyZenith.value, c.skyZenDay, this.dayFactor, c.skyZenSunset, this.sunsetFactor, c.skyZenNight, this.nightFactor);
 
-    // 4. Directional & Hemisphere Lighting
+    // 4. Tight Directional Shadow Tracking & Hemisphere Lighting
     const activeDir = this.nightFactor > 0.65 ? this.moonDir : this.sunDir;
-    this.sunLight.position.copy(playerPos).addScaledVector(activeDir, 145);
+    this.sunLight.position.copy(playerPos).addScaledVector(activeDir, 110);
     this.sunLight.target.position.copy(playerPos);
     this.sunLight.target.updateMatrixWorld();
 
@@ -1800,24 +1817,24 @@ export class CoastalEnvironment {
       this.hemiLight.groundColor.setHex(0x101824);
       this.hemiLight.intensity = 0.65 + this.lightningFlash * 1.1;
     } else {
-      blendRGB(this.sunLight.color, c.sunDay, this.dayFactor, c.sunSunset, this.sunsetFactor, c.sunNight, this.nightFactor);
+      this._blendRGB(this.sunLight.color, c.sunDay, this.dayFactor, c.sunSunset, this.sunsetFactor, c.sunNight, this.nightFactor);
       this.sunLight.intensity = 2.9 * this.dayFactor + 2.2 * this.sunsetFactor + 0.84 * this.nightFactor;
 
-      blendRGB(this.hemiLight.color, c.hemiDay, this.dayFactor, c.hemiSunset, this.sunsetFactor, c.hemiNight, this.nightFactor);
-      blendRGB(this.hemiLight.groundColor, c.gndDay, this.dayFactor, c.gndSunset, this.sunsetFactor, c.gndNight, this.nightFactor);
+      this._blendRGB(this.hemiLight.color, c.hemiDay, this.dayFactor, c.hemiSunset, this.sunsetFactor, c.hemiNight, this.nightFactor);
+      this._blendRGB(this.hemiLight.groundColor, c.gndDay, this.dayFactor, c.gndSunset, this.sunsetFactor, c.gndNight, this.nightFactor);
       this.hemiLight.intensity = 0.85 * this.dayFactor + 0.65 * this.sunsetFactor + 0.56 * this.nightFactor;
     }
 
     // 5. Skyscrapers, Rooftop Beacons, Terrain & Palms Weather Reactivity
     const cityWindowGlow = this.nightFactor * 1.95 + this.sunsetFactor * 0.95;
     const envBoost = isVolcano ? 2.2 : (isRain ? 2.0 : 1.75);
-    for (const m of this.buildingNightMaterials) {
-      m.emissiveIntensity = cityWindowGlow;
-      m.envMapIntensity = envBoost;
+    for (let i = 0; i < this.buildingNightMaterials.length; i++) {
+      this.buildingNightMaterials[i].emissiveIntensity = cityWindowGlow;
+      this.buildingNightMaterials[i].envMapIntensity = envBoost;
     }
     const neonGlow = 0.14 + this.nightFactor * 2.4 + this.sunsetFactor * 1.25;
-    for (const m of this.cityGlowMaterials) {
-      m.emissiveIntensity = neonGlow;
+    for (let i = 0; i < this.cityGlowMaterials.length; i++) {
+      this.cityGlowMaterials[i].emissiveIntensity = neonGlow;
     }
     // Blinking red aviation beacons on tower antennas
     for (let i = 0; i < this.beaconMaterials.length; i++) {
@@ -1825,31 +1842,38 @@ export class CoastalEnvironment {
       this.beaconMaterials[i].emissiveIntensity = blink;
     }
 
-    if (this.roofMaterial) {
-      this.roofMaterial.color.setHex(isSnow ? 0xdce9f7 : (isVolcano ? 0x261410 : 0x202732));
-    }
-    if (this.landMaterial) {
-      this.landMaterial.color.setHex(isSnow ? 0xb4c8dc : (isVolcano ? 0x1d110e : 0x222a34));
-    }
-    if (this.sandMaterial) {
-      this.sandMaterial.color.setHex(isSnow ? 0xd8e8f8 : (isVolcano ? 0x2e1712 : 0xcab68c));
+    // Bake static weather-reactive prop colors & visibility once per weather switch!
+    if (weatherChanged) {
+      if (this.roofMaterial) {
+        this.roofMaterial.color.setHex(isSnow ? 0xdce9f7 : (isVolcano ? 0x261410 : 0x202732));
+      }
+      if (this.landMaterial) {
+        this.landMaterial.color.setHex(isSnow ? 0xb4c8dc : (isVolcano ? 0x1d110e : 0x222a34));
+      }
+      if (this.sandMaterial) {
+        this.sandMaterial.color.setHex(isSnow ? 0xd8e8f8 : (isVolcano ? 0x2e1712 : 0xcab68c));
+      }
+      this.palmShaderUniforms.uSnowAmount.value = isSnow ? 1.0 : 0.0;
+      this.palmShaderUniforms.uVolcanoAmount.value = isVolcano ? 1.0 : 0.0;
+      this.palmShaderUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
+      if (this.palmFrondMat) {
+        this.palmFrondMat.roughness = isRain ? 0.24 : (isSnow ? 0.72 : 0.58);
+      }
+      this.volcanoGroup.visible = isVolcano;
+      this.rainLines.visible = isRain;
+      this.snowPoints.visible = isSnow;
+      this.emberPoints.visible = isVolcano;
     }
 
-    // Palm sway + weather uniforms
+    // Palm sway wind clock
     this.palmShaderUniforms.uWindTime.value = elapsed * (isRain ? 1.75 : (isSnow ? 1.45 : 1.0));
-    this.palmShaderUniforms.uSnowAmount.value = isSnow ? 1.0 : 0.0;
-    this.palmShaderUniforms.uVolcanoAmount.value = isVolcano ? 1.0 : 0.0;
-    this.palmShaderUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
-    if (this.palmFrondMat) {
-      this.palmFrondMat.roughness = isRain ? 0.24 : (isSnow ? 0.72 : 0.58);
-    }
 
     // 6. Volcanic Horizon Peaks & Rising Plumes
-    this.volcanoGroup.visible = isVolcano;
     if (isVolcano) {
       const pulse = 0.85 + 0.22 * Math.sin(elapsed * 3.8);
       this.volcanoLavaMat.color.setRGB(3.2 * pulse, 0.95 * pulse, 0.15 * pulse);
-      for (const pl of this.volcanoPlumes) {
+      for (let i = 0; i < this.volcanoPlumes.length; i++) {
+        const pl = this.volcanoPlumes[i];
         const cycle = (elapsed * 0.07 + pl.phase) % 1.0;
         pl.sprite.position.set(
           pl.baseX + Math.sin(elapsed * 0.4 + pl.phase * 6.0) * 28 + cycle * 45,
@@ -1861,11 +1885,6 @@ export class CoastalEnvironment {
         pl.sprite.material.opacity = Math.sin(cycle * Math.PI) * 0.52;
       }
     }
-
-    // 7. 3D Weather Particle Volumes (RAIN streaks / SNOW flakes / VOLCANO embers) centered around camera
-    this.rainLines.visible = isRain;
-    this.snowPoints.visible = isSnow;
-    this.emberPoints.visible = isVolcano;
 
     if (isRain) {
       const posAttr = this.rainLines.geometry.attributes.position;

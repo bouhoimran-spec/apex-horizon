@@ -3262,8 +3262,11 @@ class CoastalTrack {
 
       this.group.add(towerGroup);
 
-      // Cable-stay fan to deck before and after pylon (anchored cleanly into outer bridge deck slab)
+      // Cable-stay fan to deck before and after pylon (batched into 1 InstancedMesh across all towers!)
       const cableCount = 6;
+      if (!this._bridgeCableMatrices) this._bridgeCableMatrices = [];
+      const cableDummy = new THREE.Object3D();
+      const yAxis = new THREE.Vector3(0, 1, 0);
       for (const side of [-1, 1]) {
         const anchorTop = f.pos.clone()
           .addScaledVector(flatRight, side * (pylonHalf - 0.2))
@@ -3280,13 +3283,29 @@ class CoastalTrack {
             const topPt = anchorTop.clone().add(new THREE.Vector3(0, -k * 3.6, 0));
             const diff = new THREE.Vector3().subVectors(anchorDeck, topPt);
             const len = diff.length();
-            const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, len, 6), cableMat);
-            cable.position.copy(topPt).addScaledVector(diff, 0.5);
-            cable.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), diff.normalize());
-            this.group.add(cable);
+            cableDummy.position.copy(topPt).addScaledVector(diff, 0.5);
+            cableDummy.quaternion.setFromUnitVectors(yAxis, diff.normalize());
+            cableDummy.scale.set(1, len, 1);
+            cableDummy.updateMatrix();
+            this._bridgeCableMatrices.push(cableDummy.matrix.clone());
           }
         }
       }
+    }
+
+    if (this._bridgeCableMatrices && this._bridgeCableMatrices.length > 0) {
+      const unitCableGeo = new THREE.CylinderGeometry(0.085, 0.085, 1, 6);
+      const cableInst = new THREE.InstancedMesh(unitCableGeo, cableMat, this._bridgeCableMatrices.length);
+      for (let i = 0; i < this._bridgeCableMatrices.length; i++) {
+        cableInst.setMatrixAt(i, this._bridgeCableMatrices[i]);
+      }
+      cableInst.instanceMatrix.needsUpdate = true;
+      cableInst.castShadow = false;
+      cableInst.receiveShadow = false;
+      cableInst.matrixAutoUpdate = false;
+      cableInst.updateMatrix();
+      this.group.add(cableInst);
+      this._bridgeCableMatrices = null;
     }
   }
 
@@ -4104,14 +4123,17 @@ class MirrorPuddleSystem {
     this.scene = scene;
     this.track = track;
     this.enabled = true;
-    this.texSize = 384;
+    this.texW = 384;
+    this.texH = 256;
+    this._skipDuringReflect = [];
+    this._skipPrevStates = [];
 
     this._invMat = new THREE.Matrix4();
     this._rotMat = new THREE.Matrix4();
     this._yAxis = new THREE.Vector3();
 
     this._buildPuddleMesh();
-    this._buildReflector(this.texSize);
+    this._buildReflector(this.texW, this.texH);
   }
 
   _isNearRamp(u) {
@@ -4266,7 +4288,7 @@ class MirrorPuddleSystem {
     this.scene.add(this.puddleMesh);
   }
 
-  _buildReflector(size) {
+  _buildReflector(width, height) {
     if (this.reflector) {
       this.scene.remove(this.reflector);
       this.reflector.dispose();
@@ -4275,8 +4297,8 @@ class MirrorPuddleSystem {
     const planeGeo = new THREE.PlaneGeometry(2, 2);
     const reflector = new Reflector(planeGeo, {
       color: 0xffffff,
-      textureWidth: size,
-      textureHeight: size,
+      textureWidth: width,
+      textureHeight: height,
       clipBias: 0.003,
       multisample: 0,
     });
@@ -4290,10 +4312,29 @@ class MirrorPuddleSystem {
 
     const origBeforeRender = reflector.onBeforeRender;
     const self = this;
+    this._frameCounter = 0;
+    this._forceNextRender = true;
+
     reflector.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
       if (!self.enabled) return;
+
+      // Clean planar reflection throttling: render every 2nd frame (or 4th on dry DAY), always fresh on weather/resize/boot!
+      const stride = self.puddleMaterial.uniforms.uOpacityScale.value <= 0.16 ? 4 : 2;
+      const shouldRender = self._forceNextRender || (self._frameCounter % stride === 0);
+      self._frameCounter = (self._frameCounter + 1) & 0x7fffffff;
+      if (!shouldRender) return;
+      self._forceNextRender = false;
+
       const prevVis = self.puddleMesh.visible;
       self.puddleMesh.visible = false;
+
+      // Temporarily hide camera-space weather/particle systems that don't reflect on road puddles
+      const hidden = self._skipDuringReflect;
+      const prevStates = self._skipPrevStates;
+      for (let i = 0; i < hidden.length; i++) {
+        prevStates[i] = hidden[i].visible;
+        hidden[i].visible = false;
+      }
 
       // Ensure reflector virtual pass renders into its HalfFloat RT without double-tonemapping
       const prevTone = renderer.toneMapping;
@@ -4303,6 +4344,9 @@ class MirrorPuddleSystem {
 
       renderer.toneMapping = prevTone;
       self.puddleMesh.visible = prevVis;
+      for (let i = 0; i < hidden.length; i++) {
+        hidden[i].visible = prevStates[i];
+      }
 
       // Convert reflector's local-space textureMatrix to world-space projective matrix for road puddles
       self._invMat.copy(reflector.matrixWorld).invert();
@@ -4316,7 +4360,16 @@ class MirrorPuddleSystem {
     this.scene.add(reflector);
   }
 
-  setQuality(preset, isSoftware = false) {
+  setReflectionSkipObjects(objs) {
+    this._skipDuringReflect = objs.filter(Boolean);
+    this._skipPrevStates = new Array(this._skipDuringReflect.length);
+  }
+
+  invalidateReflection() {
+    this._forceNextRender = true;
+  }
+
+  setQuality(preset, isSoftware = false, viewW = window.innerWidth, viewH = window.innerHeight) {
     if (preset === 'lite') {
       this.enabled = false;
       this.puddleMesh.visible = false;
@@ -4328,15 +4381,26 @@ class MirrorPuddleSystem {
     this.puddleMesh.visible = true;
     if (this.reflector) this.reflector.visible = true;
 
-    const targetSize = isSoftware ? 256 : ((preset === 'ultra' || preset === 'ultra_max') ? 384 : 256);
-    if (targetSize !== this.texSize) {
-      this.texSize = targetSize;
-      this._buildReflector(targetSize);
+    // 0.45x viewport resolution (clamped cleanly for crisp wet reflections at low mobile fill-rate cost!)
+    const scale = isSoftware ? 0.34 : (preset === 'high' ? 0.38 : 0.45);
+    const maxDim = isSoftware ? 320 : 480;
+    const targetW = Math.max(192, Math.min(maxDim, Math.round(viewW * scale)));
+    const targetH = Math.max(128, Math.min(maxDim, Math.round(viewH * scale)));
+    if (targetW !== this.texW || targetH !== this.texH) {
+      this.texW = targetW;
+      this.texH = targetH;
+      this._buildReflector(targetW, targetH);
     }
+    this._forceNextRender = true;
   }
 
   update(elapsed, playerSample, nightFactor, sunsetFactor, weatherMode = 'night') {
     if (!this.enabled || !playerSample) return;
+
+    if (this._lastWeather !== weatherMode) {
+      this._lastWeather = weatherMode;
+      this._forceNextRender = true;
+    }
 
     // Position the Reflector plane right on the road plane beneath the car / immediate foreground
     const f = playerSample.frame;
@@ -5334,17 +5398,19 @@ class CoastalEnvironment {
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0x88b4ff, 0.82);
-    this.sunLight.position.set(160, 180, -140);
+    this.sunLight.position.set(110, 130, -95);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 420;
-    const d = 95;
+    // Tight shadow frustum centered strictly on player car & nearby rivals (zero distant skyscraper shadow cost + 2.5x sharper texels!)
+    this.sunLight.shadow.camera.near = 35;
+    this.sunLight.shadow.camera.far = 210;
+    const d = 38;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -5575,80 +5641,93 @@ class CoastalEnvironment {
     }
 
     const baseY = 6.5;
+    const dummy = new THREE.Object3D();
+    const buildingBatches = buildingMats.map(() => []);
+    const concreteMats = [];
+    const roofMats = [];
+    const neonBatches = neonMats.map(() => []);
+    const spireMats = [];
+    const beaconBatches = this.beaconMaterials.map(() => []);
+
+    const pushBox = (list, x, y, z, sx, sy, sz) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      list.push(dummy.matrix.clone());
+    };
+
     for (let idx = 0; idx < candidates.length; idx++) {
       const b = candidates[idx];
       const clearance = Math.max(b.w, b.d) * 0.65 + 21;
       if (!this._isClearOfTrack(b.x, b.z, clearance)) continue;
 
-      const mat = buildingMats[idx % buildingMats.length];
-      const bGroup = new THREE.Group();
-      bGroup.position.set(b.x, baseY, b.z);
+      const matBatch = buildingBatches[idx % buildingMats.length];
 
       // Podium ground-floor base with subtle setback
       const podiumH = 8.5;
-      const podium = new THREE.Mesh(new THREE.BoxGeometry(b.w + 1.8, podiumH, b.d + 1.8), mat);
-      podium.position.y = podiumH * 0.5;
-      bGroup.add(podium);
-
-      const podiumLedge = new THREE.Mesh(new THREE.BoxGeometry(b.w + 2.4, 0.9, b.d + 2.4), concreteMat);
-      podiumLedge.position.y = podiumH + 0.45;
-      bGroup.add(podiumLedge);
+      pushBox(matBatch, b.x, baseY + podiumH * 0.5, b.z, b.w + 1.8, podiumH, b.d + 1.8);
+      pushBox(concreteMats, b.x, baseY + podiumH + 0.45, b.z, b.w + 2.4, 0.9, b.d + 2.4);
 
       // Main glass curtain-wall tower shaft
       const shaftH = b.h - podiumH;
-      const shaft = new THREE.Mesh(new THREE.BoxGeometry(b.w, shaftH, b.d), mat);
-      shaft.position.y = podiumH + shaftH * 0.5;
-      bGroup.add(shaft);
+      pushBox(matBatch, b.x, baseY + podiumH + shaftH * 0.5, b.z, b.w, shaftH, b.d);
 
       // Multi-tier architectural setbacks, rooftop HVAC penthouses, antennas & blinking red beacons
       let topY = b.h;
       if (b.h > 85) {
         const tier1H = b.h * 0.22;
-        const tier1 = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.74, tier1H, b.d * 0.74), mat);
-        tier1.position.y = b.h + tier1H * 0.5;
-        bGroup.add(tier1);
-
-        const cap1 = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.76, 1.0, b.d * 0.76), this.roofMaterial);
-        cap1.position.y = b.h + tier1H + 0.5;
-        bGroup.add(cap1);
-
-        const stripMat = neonMats[idx % neonMats.length];
-        const band = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.77, 0.75, b.d * 0.77), stripMat);
-        band.position.y = b.h + tier1H - 1.1;
-        bGroup.add(band);
+        pushBox(matBatch, b.x, baseY + b.h + tier1H * 0.5, b.z, b.w * 0.74, tier1H, b.d * 0.74);
+        pushBox(roofMats, b.x, baseY + b.h + tier1H + 0.5, b.z, b.w * 0.76, 1.0, b.d * 0.76);
+        pushBox(neonBatches[idx % neonMats.length], b.x, baseY + b.h + tier1H - 1.1, b.z, b.w * 0.77, 0.75, b.d * 0.77);
 
         topY = b.h + tier1H + 1.0;
 
         if (b.h > 118) {
           const spireH = 22 + (idx % 3) * 8;
-          const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.48, spireH, 6), this.roofMaterial);
-          spire.position.y = topY + spireH * 0.5;
-          bGroup.add(spire);
-
-          const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.62, 8, 8), this.beaconMaterials[idx % this.beaconMaterials.length]);
-          beacon.position.y = topY + spireH + 0.45;
-          bGroup.add(beacon);
+          pushBox(spireMats, b.x, baseY + topY + spireH * 0.5, b.z, 1, spireH, 1);
+          pushBox(beaconBatches[idx % this.beaconMaterials.length], b.x, baseY + topY + spireH + 0.45, b.z, 1, 1, 1);
         }
       } else {
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.8, 1.5, b.d + 0.8), this.roofMaterial);
-        cap.position.y = b.h + 0.75;
-        bGroup.add(cap);
-
-        const hvac = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.42, 3.2, b.d * 0.36), concreteMat);
-        hvac.position.set(b.w * 0.12, b.h + 2.8, 0);
-        bGroup.add(hvac);
+        pushBox(roofMats, b.x, baseY + b.h + 0.75, b.z, b.w + 0.8, 1.5, b.d + 0.8);
+        pushBox(concreteMats, b.x + b.w * 0.12, baseY + b.h + 2.8, b.z, b.w * 0.42, 3.2, b.d * 0.36);
       }
 
       // Recessed architectural balcony slabs on waterfront hero towers
       if (b.hero) {
         for (let bh = 18; bh < b.h - 8; bh += 12) {
-          const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.52, b.d * 0.88), concreteMat);
-          ledge.position.set(b.w * 0.5 + 0.55, bh, 0);
-          bGroup.add(ledge);
+          pushBox(concreteMats, b.x + b.w * 0.5 + 0.55, baseY + bh, b.z, 1.3, 0.52, b.d * 0.88);
         }
       }
+    }
 
-      this.group.add(bGroup);
+    const addInstancedBatch = (geo, mat, matrices) => {
+      if (matrices.length === 0) return;
+      const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) inst.setMatrixAt(i, matrices[i]);
+      inst.instanceMatrix.needsUpdate = true;
+      inst.castShadow = false;
+      inst.receiveShadow = false;
+      inst.matrixAutoUpdate = false;
+      inst.updateMatrix();
+      this.group.add(inst);
+    };
+
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const unitSpireGeo = new THREE.CylinderGeometry(0.14, 0.48, 1, 6);
+    const unitBeaconGeo = new THREE.SphereGeometry(0.62, 8, 8);
+
+    for (let v = 0; v < buildingMats.length; v++) {
+      addInstancedBatch(unitBoxGeo, buildingMats[v], buildingBatches[v]);
+    }
+    addInstancedBatch(unitBoxGeo, concreteMat, concreteMats);
+    addInstancedBatch(unitBoxGeo, this.roofMaterial, roofMats);
+    for (let n = 0; n < neonMats.length; n++) {
+      addInstancedBatch(unitBoxGeo, neonMats[n], neonBatches[n]);
+    }
+    addInstancedBatch(unitSpireGeo, this.roofMaterial, spireMats);
+    for (let b = 0; b < this.beaconMaterials.length; b++) {
+      addInstancedBatch(unitBeaconGeo, this.beaconMaterials[b], beaconBatches[b]);
     }
   }
 
@@ -6045,11 +6124,22 @@ class CoastalEnvironment {
     }
   }
 
+  _blendRGB(out, c1, w1, c2, w2, c3, w3) {
+    out.setRGB(
+      c1.r * w1 + c2.r * w2 + c3.r * w3,
+      c1.g * w1 + c2.g * w2 + c3.g * w3,
+      c1.b * w1 + c2.b * w2 + c3.b * w3
+    );
+    return out;
+  }
+
   update(dt, elapsed, cameraPos, playerPos) {
     const mode = this.weatherMode;
     const isRain = mode === 'rain';
     const isSnow = mode === 'snow';
     const isVolcano = mode === 'volcano';
+    const weatherChanged = this._lastAppliedWeather !== mode;
+    this._lastAppliedWeather = mode;
     const c = this._c;
 
     if (mode === 'auto') {
@@ -6085,15 +6175,6 @@ class CoastalEnvironment {
       this.lightningFlash = 0;
     }
 
-    const blendRGB = (out, c1, w1, c2, w2, c3, w3) => {
-      out.setRGB(
-        c1.r * w1 + c2.r * w2 + c3.r * w3,
-        c1.g * w1 + c2.g * w2 + c3.g * w3,
-        c1.b * w1 + c2.b * w2 + c3.b * w3
-      );
-      return out;
-    };
-
     // 1. Update Sky Dome
     this.skyMesh.position.copy(cameraPos);
     this.skyUniforms.uTime.value = elapsed;
@@ -6108,7 +6189,7 @@ class CoastalEnvironment {
     this.skyUniforms.uLightning.value = this.lightningFlash;
 
     // 2. Cohesive Fog & Atmosphere Colors (zero allocations!)
-    const fogColor = blendRGB(c.fogOut, c.fogDay, this.dayFactor, c.fogSunset, this.sunsetFactor, c.fogNight, this.nightFactor);
+    const fogColor = this._blendRGB(c.fogOut, c.fogDay, this.dayFactor, c.fogSunset, this.sunsetFactor, c.fogNight, this.nightFactor);
     let fogDensity = 0.00054 * this.dayFactor + 0.00080 * this.sunsetFactor + 0.00032 * this.nightFactor;
 
     if (isRain) {
@@ -6139,12 +6220,12 @@ class CoastalEnvironment {
 
     c.skyHorizNight.setHex(isSnow ? 0x162c42 : (isRain ? 0x101a28 : 0x040a18));
     c.skyZenNight.setHex(isSnow ? 0x061022 : 0x01030a);
-    blendRGB(this.oceanUniforms.uSkyHorizon.value, c.skyHorizDay, this.dayFactor, c.skyHorizSunset, this.sunsetFactor, c.skyHorizNight, this.nightFactor);
-    blendRGB(this.oceanUniforms.uSkyZenith.value, c.skyZenDay, this.dayFactor, c.skyZenSunset, this.sunsetFactor, c.skyZenNight, this.nightFactor);
+    this._blendRGB(this.oceanUniforms.uSkyHorizon.value, c.skyHorizDay, this.dayFactor, c.skyHorizSunset, this.sunsetFactor, c.skyHorizNight, this.nightFactor);
+    this._blendRGB(this.oceanUniforms.uSkyZenith.value, c.skyZenDay, this.dayFactor, c.skyZenSunset, this.sunsetFactor, c.skyZenNight, this.nightFactor);
 
-    // 4. Directional & Hemisphere Lighting
+    // 4. Tight Directional Shadow Tracking & Hemisphere Lighting
     const activeDir = this.nightFactor > 0.65 ? this.moonDir : this.sunDir;
-    this.sunLight.position.copy(playerPos).addScaledVector(activeDir, 145);
+    this.sunLight.position.copy(playerPos).addScaledVector(activeDir, 110);
     this.sunLight.target.position.copy(playerPos);
     this.sunLight.target.updateMatrixWorld();
 
@@ -6167,24 +6248,24 @@ class CoastalEnvironment {
       this.hemiLight.groundColor.setHex(0x101824);
       this.hemiLight.intensity = 0.65 + this.lightningFlash * 1.1;
     } else {
-      blendRGB(this.sunLight.color, c.sunDay, this.dayFactor, c.sunSunset, this.sunsetFactor, c.sunNight, this.nightFactor);
+      this._blendRGB(this.sunLight.color, c.sunDay, this.dayFactor, c.sunSunset, this.sunsetFactor, c.sunNight, this.nightFactor);
       this.sunLight.intensity = 2.9 * this.dayFactor + 2.2 * this.sunsetFactor + 0.84 * this.nightFactor;
 
-      blendRGB(this.hemiLight.color, c.hemiDay, this.dayFactor, c.hemiSunset, this.sunsetFactor, c.hemiNight, this.nightFactor);
-      blendRGB(this.hemiLight.groundColor, c.gndDay, this.dayFactor, c.gndSunset, this.sunsetFactor, c.gndNight, this.nightFactor);
+      this._blendRGB(this.hemiLight.color, c.hemiDay, this.dayFactor, c.hemiSunset, this.sunsetFactor, c.hemiNight, this.nightFactor);
+      this._blendRGB(this.hemiLight.groundColor, c.gndDay, this.dayFactor, c.gndSunset, this.sunsetFactor, c.gndNight, this.nightFactor);
       this.hemiLight.intensity = 0.85 * this.dayFactor + 0.65 * this.sunsetFactor + 0.56 * this.nightFactor;
     }
 
     // 5. Skyscrapers, Rooftop Beacons, Terrain & Palms Weather Reactivity
     const cityWindowGlow = this.nightFactor * 1.95 + this.sunsetFactor * 0.95;
     const envBoost = isVolcano ? 2.2 : (isRain ? 2.0 : 1.75);
-    for (const m of this.buildingNightMaterials) {
-      m.emissiveIntensity = cityWindowGlow;
-      m.envMapIntensity = envBoost;
+    for (let i = 0; i < this.buildingNightMaterials.length; i++) {
+      this.buildingNightMaterials[i].emissiveIntensity = cityWindowGlow;
+      this.buildingNightMaterials[i].envMapIntensity = envBoost;
     }
     const neonGlow = 0.14 + this.nightFactor * 2.4 + this.sunsetFactor * 1.25;
-    for (const m of this.cityGlowMaterials) {
-      m.emissiveIntensity = neonGlow;
+    for (let i = 0; i < this.cityGlowMaterials.length; i++) {
+      this.cityGlowMaterials[i].emissiveIntensity = neonGlow;
     }
     // Blinking red aviation beacons on tower antennas
     for (let i = 0; i < this.beaconMaterials.length; i++) {
@@ -6192,31 +6273,38 @@ class CoastalEnvironment {
       this.beaconMaterials[i].emissiveIntensity = blink;
     }
 
-    if (this.roofMaterial) {
-      this.roofMaterial.color.setHex(isSnow ? 0xdce9f7 : (isVolcano ? 0x261410 : 0x202732));
-    }
-    if (this.landMaterial) {
-      this.landMaterial.color.setHex(isSnow ? 0xb4c8dc : (isVolcano ? 0x1d110e : 0x222a34));
-    }
-    if (this.sandMaterial) {
-      this.sandMaterial.color.setHex(isSnow ? 0xd8e8f8 : (isVolcano ? 0x2e1712 : 0xcab68c));
+    // Bake static weather-reactive prop colors & visibility once per weather switch!
+    if (weatherChanged) {
+      if (this.roofMaterial) {
+        this.roofMaterial.color.setHex(isSnow ? 0xdce9f7 : (isVolcano ? 0x261410 : 0x202732));
+      }
+      if (this.landMaterial) {
+        this.landMaterial.color.setHex(isSnow ? 0xb4c8dc : (isVolcano ? 0x1d110e : 0x222a34));
+      }
+      if (this.sandMaterial) {
+        this.sandMaterial.color.setHex(isSnow ? 0xd8e8f8 : (isVolcano ? 0x2e1712 : 0xcab68c));
+      }
+      this.palmShaderUniforms.uSnowAmount.value = isSnow ? 1.0 : 0.0;
+      this.palmShaderUniforms.uVolcanoAmount.value = isVolcano ? 1.0 : 0.0;
+      this.palmShaderUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
+      if (this.palmFrondMat) {
+        this.palmFrondMat.roughness = isRain ? 0.24 : (isSnow ? 0.72 : 0.58);
+      }
+      this.volcanoGroup.visible = isVolcano;
+      this.rainLines.visible = isRain;
+      this.snowPoints.visible = isSnow;
+      this.emberPoints.visible = isVolcano;
     }
 
-    // Palm sway + weather uniforms
+    // Palm sway wind clock
     this.palmShaderUniforms.uWindTime.value = elapsed * (isRain ? 1.75 : (isSnow ? 1.45 : 1.0));
-    this.palmShaderUniforms.uSnowAmount.value = isSnow ? 1.0 : 0.0;
-    this.palmShaderUniforms.uVolcanoAmount.value = isVolcano ? 1.0 : 0.0;
-    this.palmShaderUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
-    if (this.palmFrondMat) {
-      this.palmFrondMat.roughness = isRain ? 0.24 : (isSnow ? 0.72 : 0.58);
-    }
 
     // 6. Volcanic Horizon Peaks & Rising Plumes
-    this.volcanoGroup.visible = isVolcano;
     if (isVolcano) {
       const pulse = 0.85 + 0.22 * Math.sin(elapsed * 3.8);
       this.volcanoLavaMat.color.setRGB(3.2 * pulse, 0.95 * pulse, 0.15 * pulse);
-      for (const pl of this.volcanoPlumes) {
+      for (let i = 0; i < this.volcanoPlumes.length; i++) {
+        const pl = this.volcanoPlumes[i];
         const cycle = (elapsed * 0.07 + pl.phase) % 1.0;
         pl.sprite.position.set(
           pl.baseX + Math.sin(elapsed * 0.4 + pl.phase * 6.0) * 28 + cycle * 45,
@@ -6228,11 +6316,6 @@ class CoastalEnvironment {
         pl.sprite.material.opacity = Math.sin(cycle * Math.PI) * 0.52;
       }
     }
-
-    // 7. 3D Weather Particle Volumes (RAIN streaks / SNOW flakes / VOLCANO embers) centered around camera
-    this.rainLines.visible = isRain;
-    this.snowPoints.visible = isSnow;
-    this.emberPoints.visible = isVolcano;
 
     if (isRain) {
       const posAttr = this.rainLines.geometry.attributes.position;
@@ -6608,68 +6691,144 @@ const SUPERCAR_PAINTS = {
   },
 };
 
-function createMultiSpokeWheel(isFront, rimMat, tireMat, discMat, caliperMat, hubColor = 0xdca83b) {
+const _wheelGeoCache = new Map();
+let _sharedDrumMat = null;
+
+function _mergeStaticGeometries(geos) {
+  let totalVerts = 0;
+  let totalIdx = 0;
+  for (let i = 0; i < geos.length; i++) {
+    const g = geos[i];
+    totalVerts += g.attributes.position.count;
+    totalIdx += g.index ? g.index.count : g.attributes.position.count;
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const indices = new Uint16Array(totalIdx);
+  let vOff = 0;
+  let iOff = 0;
+  for (let i = 0; i < geos.length; i++) {
+    const g = geos[i];
+    const pos = g.attributes.position.array;
+    const norm = g.attributes.normal.array;
+    const uv = g.attributes.uv.array;
+    const vCount = g.attributes.position.count;
+    positions.set(pos, vOff * 3);
+    normals.set(norm, vOff * 3);
+    uvs.set(uv, vOff * 2);
+    if (g.index) {
+      const idx = g.index.array;
+      for (let k = 0; k < idx.length; k++) indices[iOff + k] = idx[k] + vOff;
+      iOff += idx.length;
+    } else {
+      for (let k = 0; k < vCount; k++) indices[iOff + k] = vOff + k;
+      iOff += vCount;
+    }
+    vOff += vCount;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  return merged;
+}
+
+function _getWheelGeometries(isFront) {
+  const key = isFront ? 'F' : 'R';
+  if (_wheelGeoCache.has(key)) return _wheelGeoCache.get(key);
+
   const wheelRadius = isFront ? 0.36 : 0.385;
   const tireWidth = isFront ? 0.29 : 0.35;
+
+  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, tireWidth, 24);
+  tireGeo.rotateZ(Math.PI * 0.5);
+
+  const barrelGeo = new THREE.CylinderGeometry(wheelRadius * 0.72, wheelRadius * 0.72, tireWidth + 0.015, 22, 1, true);
+  barrelGeo.rotateZ(Math.PI * 0.5);
+
+  const drumGeo = new THREE.CylinderGeometry(wheelRadius * 0.67, wheelRadius * 0.67, tireWidth * 0.88, 18);
+  drumGeo.rotateZ(Math.PI * 0.5);
+
+  // Forged 5-twin-Y-spoke alloy wheel face (20 spokes merged into 1 single static draw call!)
+  const spokeCount = 5;
+  const spokeLen = wheelRadius * 0.67;
+  const spokeParts = [];
+  const mat4 = new THREE.Matrix4();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const posV = new THREE.Vector3();
+  const oneV = new THREE.Vector3(1, 1, 1);
+
+  for (let i = 0; i < spokeCount; i++) {
+    const baseAngle = (i / spokeCount) * Math.PI * 2;
+    for (const sgn of [-1, 1]) {
+      const ang = baseAngle + sgn * 0.17;
+      const rMid = spokeLen * 0.52;
+      euler.set(-ang - sgn * 0.16, 0, 0);
+      quat.setFromEuler(euler);
+      for (const xSide of [tireWidth * 0.44, -tireWidth * 0.44]) {
+        const g = new THREE.BoxGeometry(0.032, spokeLen, 0.028);
+        posV.set(xSide, Math.cos(ang) * rMid, Math.sin(ang) * rMid);
+        mat4.compose(posV, quat, oneV);
+        g.applyMatrix4(mat4);
+        spokeParts.push(g);
+      }
+    }
+  }
+  const spokesGeo = _mergeStaticGeometries(spokeParts);
+
+  const hubGeo = new THREE.CylinderGeometry(0.055, 0.068, tireWidth + 0.04, 8);
+  hubGeo.rotateZ(Math.PI * 0.5);
+
+  const discGeo = new THREE.CylinderGeometry(wheelRadius * 0.54, wheelRadius * 0.54, 0.045, 20);
+  discGeo.rotateZ(Math.PI * 0.5);
+
+  const calGeo = new THREE.BoxGeometry(0.11, wheelRadius * 0.34, 0.15);
+
+  const pack = { wheelRadius, tireWidth, tireGeo, barrelGeo, drumGeo, spokesGeo, hubGeo, discGeo, calGeo };
+  _wheelGeoCache.set(key, pack);
+  return pack;
+}
+
+function createMultiSpokeWheel(isFront, rimMat, tireMat, discMat, caliperMat, hubColor = 0xdca83b) {
+  const g = _getWheelGeometries(isFront);
+  const wheelRadius = g.wheelRadius;
+  if (!_sharedDrumMat) {
+    _sharedDrumMat = new THREE.MeshStandardMaterial({ color: 0x0c0e12, roughness: 0.6, metalness: 0.5 });
+  }
 
   const steerPivot = new THREE.Group();
   const spinGroup = new THREE.Group();
   steerPivot.add(spinGroup);
 
   // Outer rubber tire
-  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, tireWidth, 24);
-  tireGeo.rotateZ(Math.PI * 0.5);
-  const tire = new THREE.Mesh(tireGeo, tireMat);
+  const tire = new THREE.Mesh(g.tireGeo, tireMat);
   tire.castShadow = true;
   spinGroup.add(tire);
 
   // Outer metallic barrel rim lip
-  const barrelGeo = new THREE.CylinderGeometry(wheelRadius * 0.72, wheelRadius * 0.72, tireWidth + 0.015, 22, 1, true);
-  barrelGeo.rotateZ(Math.PI * 0.5);
-  const barrel = new THREE.Mesh(barrelGeo, rimMat);
+  const barrel = new THREE.Mesh(g.barrelGeo, rimMat);
   spinGroup.add(barrel);
 
   // Dark inner rim drum
-  const drumMat = new THREE.MeshStandardMaterial({ color: 0x0c0e12, roughness: 0.6, metalness: 0.5 });
-  const drumGeo = new THREE.CylinderGeometry(wheelRadius * 0.67, wheelRadius * 0.67, tireWidth * 0.88, 18);
-  drumGeo.rotateZ(Math.PI * 0.5);
-  spinGroup.add(new THREE.Mesh(drumGeo, drumMat));
+  spinGroup.add(new THREE.Mesh(g.drumGeo, _sharedDrumMat));
 
-  // Forged 5-twin-Y-spoke alloy wheel face (10 crisp spokes)
-  const spokeCount = 5;
-  const spokeLen = wheelRadius * 0.67;
-  const spokeGeo = new THREE.BoxGeometry(0.032, spokeLen, 0.028);
-  for (let i = 0; i < spokeCount; i++) {
-    const baseAngle = (i / spokeCount) * Math.PI * 2;
-    for (const sgn of [-1, 1]) {
-      const ang = baseAngle + sgn * 0.17;
-      const spoke = new THREE.Mesh(spokeGeo, rimMat);
-      const rMid = spokeLen * 0.52;
-      spoke.position.set(0, Math.cos(ang) * rMid, Math.sin(ang) * rMid);
-      spoke.rotation.x = -ang - sgn * 0.16;
-      const spokeL = spoke.clone();
-      spokeL.position.x = tireWidth * 0.44;
-      const spokeR = spoke.clone();
-      spokeR.position.x = -tireWidth * 0.44;
-      spinGroup.add(spokeL, spokeR);
-    }
-  }
+  // Forged 5-twin-Y-spoke alloy wheel face (single merged draw call)
+  spinGroup.add(new THREE.Mesh(g.spokesGeo, rimMat));
 
   // Center lock hub nut
   const hubMat = new THREE.MeshStandardMaterial({ color: hubColor, metalness: 0.92, roughness: 0.18 });
-  const hubGeo = new THREE.CylinderGeometry(0.055, 0.068, tireWidth + 0.04, 8);
-  hubGeo.rotateZ(Math.PI * 0.5);
-  spinGroup.add(new THREE.Mesh(hubGeo, hubMat));
+  spinGroup.add(new THREE.Mesh(g.hubGeo, hubMat));
 
   // Visible slotted Brake Disc Rotor (spins with wheel, glows red-orange under heavy braking)
-  const discGeo = new THREE.CylinderGeometry(wheelRadius * 0.54, wheelRadius * 0.54, 0.045, 20);
-  discGeo.rotateZ(Math.PI * 0.5);
-  const disc = new THREE.Mesh(discGeo, discMat);
+  const disc = new THREE.Mesh(g.discGeo, discMat);
   spinGroup.add(disc);
 
   // Visible stationary Brake Caliper (mounted to steerPivot so it does NOT spin)
-  const calGeo = new THREE.BoxGeometry(0.11, wheelRadius * 0.34, 0.15);
-  const caliper = new THREE.Mesh(calGeo, caliperMat);
+  const caliper = new THREE.Mesh(g.calGeo, caliperMat);
   caliper.position.set(0, wheelRadius * 0.14, isFront ? -wheelRadius * 0.36 : wheelRadius * 0.36);
   steerPivot.add(caliper);
 
@@ -10712,14 +10871,18 @@ class CinematicPostPipeline {
     this.renderer.clear();
     this.renderer.render(scene, camera);
 
-    // Bright extract -> bloomRT1
+    // Fullscreen quad passes overwrite 100% of pixels -> disable redundant RT clears on mobile tile GPUs!
+    const prevAutoClear = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+
+    // Bright extract -> bloomRT1 (0.5x resolution)
     this.quadMesh.material = this.brightMat;
     this.brightMat.uniforms.tDiffuse.value = this.sceneRT.texture;
-    this.brightMat.uniforms.uThreshold.value = params.bloomThreshold ?? 1.05;
+    this.brightMat.uniforms.uThreshold.value = params.bloomThreshold ?? 0.85;
     this.renderer.setRenderTarget(this.bloomRT1);
     this.renderer.render(this.quadScene, this.quadCamera);
 
-    // Screen-space volumetric God Rays pass (active in Day & Sunset when sun is visible)
+    // Screen-space volumetric God Rays pass (ONLY active in Day & Sunset when sun is visible)
     const godRayVis = params.godRayStrength ?? 0.0;
     if (godRayVis > 0.005) {
       this.quadMesh.material = this.godRayMat;
@@ -10729,7 +10892,7 @@ class CinematicPostPipeline {
       this.renderer.render(this.quadScene, this.quadCamera);
     }
 
-    // Multi-pass separable Gaussian blur
+    // Separable 9-tap Gaussian blur at 0.5x resolution
     const passes = this.blurPasses || 1;
     this.quadMesh.material = this.blurMat;
     for (let p = 0; p < passes; p++) {
@@ -10765,6 +10928,7 @@ class CinematicPostPipeline {
     this.quadMesh.material = this.compositeMat;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.quadScene, this.quadCamera);
+    this.renderer.autoClear = prevAutoClear;
   }
 }
 
@@ -10881,6 +11045,12 @@ class RacingVFXSystem {
 
   _initSparkPool() {
     const count = 110;
+    this._dummy = new THREE.Object3D();
+    this._zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+    this._v1 = new THREE.Vector3();
+    this._v2 = new THREE.Vector3();
+    this._v3 = new THREE.Vector3();
+
     const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.48);
     // HDR emissive orange-gold spark material so selective bloom makes sparks glow intensely
     const sparkMat = new THREE.MeshBasicMaterial({
@@ -10890,19 +11060,22 @@ class RacingVFXSystem {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
+    this.sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, count);
+    this.sparkInst.frustumCulled = false;
+    this.sparkInst.visible = false;
     this.sparks = [];
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(sparkGeo, sparkMat);
-      mesh.visible = false;
-      this.group.add(mesh);
+      this.sparkInst.setMatrixAt(i, this._zeroMat);
       this.sparks.push({
-        mesh,
+        pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         age: 99,
         life: 0.45,
         groundY: 0,
       });
     }
+    this.sparkInst.instanceMatrix.needsUpdate = true;
+    this.group.add(this.sparkInst);
     this.sparkCursor = 0;
   }
 
@@ -10918,13 +11091,15 @@ class RacingVFXSystem {
       polygonOffset: true,
       polygonOffsetFactor: -2,
     });
-    this.skidMeshes = [];
+    this.skidInst = new THREE.InstancedMesh(geo, mat, maxMarks);
+    this.skidInst.frustumCulled = false;
+    this.skidInst.visible = false;
     for (let i = 0; i < maxMarks; i++) {
-      const m = new THREE.Mesh(geo, mat);
-      m.visible = false;
-      this.group.add(m);
-      this.skidMeshes.push(m);
+      this.skidInst.setMatrixAt(i, this._zeroMat);
     }
+    this.skidInst.instanceMatrix.needsUpdate = true;
+    this.group.add(this.skidInst);
+    this.skidCount = maxMarks;
     this.skidCursor = 0;
   }
 
@@ -10938,20 +11113,22 @@ class RacingVFXSystem {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
+    this.slipInst = new THREE.InstancedMesh(geo, this.slipMat, count);
+    this.slipInst.frustumCulled = false;
+    this.slipInst.visible = false;
     this.slipStreaks = [];
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(geo, this.slipMat);
-      m.visible = false;
-      this.group.add(m);
+      this.slipInst.setMatrixAt(i, this._zeroMat);
       const side = i % 2 === 0 ? -1 : 1;
       this.slipStreaks.push({
-        mesh: m,
         lx: side * (0.45 + ((i * 37) % 100) / 100 * 1.15),
         ly: 0.42 + ((i * 53) % 100) / 100 * 0.92,
-        phase: (i / count),
+        phase: i / count,
         speed: 2.2 + ((i * 29) % 10) * 0.14,
       });
     }
+    this.slipInst.instanceMatrix.needsUpdate = true;
+    this.group.add(this.slipInst);
   }
 
   emitSmoke(worldPos, carVel, intensity = 1.0) {
@@ -10995,7 +11172,7 @@ class RacingVFXSystem {
       const s = this.sparks[this.sparkCursor];
       this.sparkCursor = (this.sparkCursor + 1) % this.sparks.length;
 
-      s.mesh.position.copy(worldPos);
+      s.pos.copy(worldPos);
       s.vel.copy(baseVel).multiplyScalar(0.35);
       s.vel.addScaledVector(normalDir, 3.0 + Math.random() * 7.5);
       s.vel.x += (Math.random() - 0.5) * 6.5;
@@ -11004,24 +11181,27 @@ class RacingVFXSystem {
       s.age = 0;
       s.life = 0.25 + Math.random() * 0.35;
       s.groundY = groundY;
-      s.mesh.visible = true;
     }
+    this.sparkInst.visible = true;
   }
 
   stampSkid(worldPos, carQuat) {
-    const m = this.skidMeshes[this.skidCursor];
-    this.skidCursor = (this.skidCursor + 1) % this.skidMeshes.length;
-    m.position.copy(worldPos);
-    m.position.y += 0.04;
-    m.quaternion.copy(carQuat);
-    m.visible = true;
+    const idx = this.skidCursor;
+    this.skidCursor = (this.skidCursor + 1) % this.skidCount;
+    const d = this._dummy;
+    d.position.copy(worldPos);
+    d.position.y += 0.04;
+    d.quaternion.copy(carQuat);
+    d.scale.set(1, 1, 1);
+    d.updateMatrix();
+    this.skidInst.setMatrixAt(idx, d.matrix);
+    this.skidInst.instanceMatrix.needsUpdate = true;
+    this.skidInst.visible = true;
   }
 
   clearTransient() {
-    if (this.slipStreaks) {
-      for (let i = 0; i < this.slipStreaks.length; i++) {
-        this.slipStreaks[i].mesh.visible = false;
-      }
+    if (this.slipInst) {
+      this.slipInst.visible = false;
     }
     for (let i = 0; i < this.smokeParticles.length; i++) {
       this.smokeParticles[i].age = 99;
@@ -11033,11 +11213,17 @@ class RacingVFXSystem {
     }
     for (let i = 0; i < this.sparks.length; i++) {
       this.sparks[i].age = 99;
-      this.sparks[i].mesh.visible = false;
+      this.sparkInst.setMatrixAt(i, this._zeroMat);
     }
-    for (let i = 0; i < this.skidMeshes.length; i++) {
-      this.skidMeshes[i].visible = false;
+    this.sparkInst.instanceMatrix.needsUpdate = true;
+    this.sparkInst.visible = false;
+
+    for (let i = 0; i < this.skidCount; i++) {
+      this.skidInst.setMatrixAt(i, this._zeroMat);
     }
+    this.skidInst.instanceMatrix.needsUpdate = true;
+    this.skidInst.visible = false;
+
     this.smokeEmitAccum = 0;
     this.sprayEmitAccum = 0;
     this.rivalSprayAccum = 0;
@@ -11045,17 +11231,13 @@ class RacingVFXSystem {
   }
 
   update(dt, player, rivals = null, cameraPos = null, weatherMode = 'night', slipstreamStrength = 0) {
-    if (!this._v1) {
-      this._v1 = new THREE.Vector3();
-      this._v2 = new THREE.Vector3();
-      this._v3 = new THREE.Vector3();
-    }
     const v1 = this._v1;
     const v2 = this._v2;
     const v3 = this._v3;
+    const d = this._dummy;
 
-    // 0. Visible Slipstream Wind-Draft Ribbon Lines streaming past the player car when drafting a rival!
-    if (this.slipStreaks && this.slipMat) {
+    // 0. Batched Slipstream Wind-Draft Ribbon Lines (1 single InstancedMesh draw call!)
+    if (this.slipInst && this.slipMat) {
       if (slipstreamStrength > 0.05) {
         this.slipClock += dt;
         this.slipMat.opacity = Math.min(0.55, slipstreamStrength * 0.55);
@@ -11064,20 +11246,21 @@ class RacingVFXSystem {
           const prog = (this.slipClock * st.speed + st.phase) % 1.0;
           const lz = -13.5 + prog * 18.0; // flows from ahead of nose past rear wing
           v1.set(st.lx, st.ly, lz).applyQuaternion(player.worldQuat).add(player.pos);
-          st.mesh.position.copy(v1);
-          st.mesh.quaternion.copy(player.worldQuat);
+          d.position.copy(v1);
+          d.quaternion.copy(player.worldQuat);
           const archFade = Math.sin(prog * Math.PI);
-          st.mesh.scale.set(1.0, 1.0, 0.5 + archFade * 1.15);
-          st.mesh.visible = true;
+          d.scale.set(1.0, 1.0, 0.5 + archFade * 1.15);
+          d.updateMatrix();
+          this.slipInst.setMatrixAt(i, d.matrix);
         }
-      } else {
-        for (let i = 0; i < this.slipStreaks.length; i++) {
-          this.slipStreaks[i].mesh.visible = false;
-        }
+        this.slipInst.instanceMatrix.needsUpdate = true;
+        this.slipInst.visible = true;
+      } else if (this.slipInst.visible) {
+        this.slipInst.visible = false;
       }
     }
 
-    // 1. Emit rear tire drift smoke & persistent dark skid marks
+    // 1. Emit rear tire drift smoke & persistent dark skid marks (1 batched InstancedMesh!)
     if (player.grounded && player.driftSlip > 0.24 && player.speedKmh > 32) {
       this.smokeEmitAccum += dt * (28 * player.driftSlip);
       this.skidEmitAccum += dt * (player.speedKmh * 0.36);
@@ -11147,7 +11330,8 @@ class RacingVFXSystem {
     }
 
     // Update smoke pool
-    for (const p of this.smokeParticles) {
+    for (let i = 0; i < this.smokeParticles.length; i++) {
+      const p = this.smokeParticles[i];
       if (p.age >= p.life) continue;
       p.age += dt;
       if (p.age >= p.life) {
@@ -11163,7 +11347,8 @@ class RacingVFXSystem {
     }
 
     // Update wet-road water spray pool
-    for (const p of this.sprayParticles) {
+    for (let i = 0; i < this.sprayParticles.length; i++) {
+      const p = this.sprayParticles[i];
       if (p.age >= p.life) continue;
       p.age += dt;
       if (p.age >= p.life) {
@@ -11177,24 +11362,34 @@ class RacingVFXSystem {
       p.sprite.material.opacity = (1 - t) * (1 - t) * p.baseOpacity;
     }
 
-    // Update spark pool with gravity & asphalt bounce (zero Vector3 clone per spark!)
-    for (const s of this.sparks) {
-      if (s.age >= s.life) continue;
-      s.age += dt;
-      if (s.age >= s.life) {
-        s.mesh.visible = false;
-        continue;
+    // Update batched InstancedMesh spark pool (1 draw call for all 110 sparks, zero allocations!)
+    if (this.sparkInst.visible) {
+      let anySparkAlive = false;
+      for (let i = 0; i < this.sparks.length; i++) {
+        const s = this.sparks[i];
+        if (s.age >= s.life) continue;
+        s.age += dt;
+        if (s.age >= s.life) {
+          this.sparkInst.setMatrixAt(i, this._zeroMat);
+          continue;
+        }
+        anySparkAlive = true;
+        s.vel.y -= 24.0 * dt;
+        s.pos.addScaledVector(s.vel, dt);
+        if (s.pos.y < s.groundY) {
+          s.pos.y = s.groundY;
+          s.vel.y = Math.abs(s.vel.y) * 0.45;
+        }
+        d.position.copy(s.pos);
+        v1.copy(s.pos).add(s.vel);
+        d.lookAt(v1);
+        const fade = 1 - s.age / s.life;
+        d.scale.set(fade, fade, 0.4 + fade * 0.9);
+        d.updateMatrix();
+        this.sparkInst.setMatrixAt(i, d.matrix);
       }
-      s.vel.y -= 24.0 * dt;
-      s.mesh.position.addScaledVector(s.vel, dt);
-      if (s.mesh.position.y < s.groundY) {
-        s.mesh.position.y = s.groundY;
-        s.vel.y = Math.abs(s.vel.y) * 0.45;
-      }
-      v1.copy(s.mesh.position).add(s.vel);
-      s.mesh.lookAt(v1);
-      const fade = 1 - s.age / s.life;
-      s.mesh.scale.set(fade, fade, 0.4 + fade * 0.9);
+      this.sparkInst.instanceMatrix.needsUpdate = true;
+      this.sparkInst.visible = anySparkAlive;
     }
   }
 }
@@ -11239,6 +11434,28 @@ class ApexHorizonGame {
     this._sunV3 = new THREE.Vector3();
     this._sunV2 = new THREE.Vector2();
     this._sunParams = { sunScreen: this._sunV2, sunFlareVis: 0, godRayStrength: 0 };
+    this._inputBuf = { steer: 0, gas: false, brake: false, nitro: false };
+    this._zeroInput = { steer: 0, gas: false, brake: false, nitro: false };
+    this._bridgePacket = {
+      x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1,
+      speedKmh: 0, steer: 0, braking: false, nitro: false, sirens: false, trackS: 0,
+    };
+    this._carVisParams = {
+      forwardSpeed: 0, speedKmh: 0, steerAngle: 0, braking: false, driftSlip: 0,
+      nitroActive: false, grounded: true, suspensionHeave: 0, pitchAngle: 0,
+      rollAngle: 0, inTunnel: false, darkness: 1, weatherMode: 'night',
+    };
+    this._audioParams = {
+      rpmNorm: 0, gear: 1, speedKmh: 0, throttle: 0, nitroActive: false,
+      driftSlip: 0, grounded: true, inTunnel: false, onCurb: false,
+      policeActive: false, nearestCopDist: 999, nearestCopApproachSpeed: 0,
+      wantedLevel: 0, bustProgress: 0, paused: true,
+    };
+    this._postParams = {
+      elapsed: 0, bloomThreshold: 0.85, bloomStrength: 0.5, godRayStrength: 0,
+      motionBlur: 0, speedLines: 0, heatShimmer: 0, exposure: 1.08,
+      sunScreen: this._sunV2, sunFlareVis: 0, sunsetFactor: 0, bustRed: 0,
+    };
 
     // Remote multiplayer cars rendered when NAPMultiplayerBridge connects peers
     this.remoteCars = new Map();
@@ -11446,6 +11663,7 @@ class ApexHorizonGame {
     this.renderer.setSize(w, h, false);
     const pr = this.renderer.getPixelRatio();
     this.post.resize(Math.floor(w * pr), Math.floor(h * pr));
+    if (this.puddles) this.puddles.setQuality(this.graphicsPreset, this.isSoftwareRenderer, w, h);
   }
 
   _initWorld() {
@@ -11457,6 +11675,14 @@ class ApexHorizonGame {
     this.scene.add(this.supercar.root);
 
     this.vfx = new RacingVFXSystem(this.scene);
+    // Skip camera-space weather streaks/flakes/embers & tiny VFX quads during planar reflector pass
+    // (sky, moon/sun, city skyline, streetlights, bridge, cars & taillights stay 100% reflected)
+    this.puddles.setReflectionSkipObjects([
+      this.env.rainLines,
+      this.env.snowPoints,
+      this.env.emberPoints,
+      this.vfx.group,
+    ]);
 
     this._sparkPos = new THREE.Vector3();
     this._sparkUp = new THREE.Vector3(0, 1, 0);
@@ -11797,6 +12023,7 @@ class ApexHorizonGame {
     if (targetKey !== this.activeEnvKey && this.envMaps[targetKey]) {
       this.activeEnvKey = targetKey;
       this.scene.environment = this.envMaps[targetKey];
+      if (this.puddles) this.puddles.invalidateReflection();
     }
   }
 
@@ -11830,7 +12057,7 @@ class ApexHorizonGame {
     this.renderer.setSize(w, h, false);
     const pr = this.renderer.getPixelRatio();
     this.post.setQuality(preset, Math.floor(w * pr), Math.floor(h * pr));
-    if (this.puddles) this.puddles.setQuality(preset, this.isSoftwareRenderer);
+    if (this.puddles) this.puddles.setQuality(preset, this.isSoftwareRenderer, w, h);
     if (this.env && this.env.setQualityPreset) this.env.setQualityPreset(preset);
     this.needsPausedRender = true;
     this._syncSettingsHighlights();
@@ -12514,7 +12741,11 @@ class ApexHorizonGame {
     if (right) steer -= 1;
     if (steer === 0 && this.tiltEnabled) steer = this.tiltSteer;
 
-    return { steer, gas, brake, nitro };
+    this._inputBuf.steer = steer;
+    this._inputBuf.gas = gas;
+    this._inputBuf.brake = brake;
+    this._inputBuf.nitro = nitro;
+    return this._inputBuf;
   }
 
   _updateCamera(dt) {
@@ -12821,12 +13052,10 @@ class ApexHorizonGame {
       if (this.started && this._debugFreezeFramesLeft === 0) {
         this._updateRaceCountdown(dt);
       }
-      const rawInput = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
+      const rawInput = this.started ? this._getCurrentInput() : this._zeroInput;
       const inTaxiDoorSeq = Boolean(this.taxi && this.taxi.isDoorSequenceActive());
       const inRaceGridHold = Boolean(this.gameMode === 'race' && this.race && this.race.countdownActive);
-      const input = (inTaxiDoorSeq || inRaceGridHold)
-        ? { steer: 0, gas: false, brake: false, nitro: false }
-        : rawInput;
+      const input = (inTaxiDoorSeq || inRaceGridHold) ? this._zeroInput : rawInput;
       const darkness = Math.min(1, this.env.nightFactor + this.env.sunsetFactor * 0.5);
 
       if (this.started && this._debugFreezeFramesLeft === 0) {
@@ -12854,22 +13083,22 @@ class ApexHorizonGame {
         const slipStr = (this.gameMode === 'race' && this.race.active) ? this.race.slipstreamStrength : 0;
         this.vfx.update(dt, this.physics, this.race.active ? this.race.rivals : null, this.camera.position, this.env.weatherMode, slipStr);
 
-        // Broadcast local state over NAPMultiplayerBridge if connected
-        this.bridge.sendLocalState({
-          x: this.physics.pos.x,
-          y: this.physics.pos.y,
-          z: this.physics.pos.z,
-          qx: this.physics.worldQuat.x,
-          qy: this.physics.worldQuat.y,
-          qz: this.physics.worldQuat.z,
-          qw: this.physics.worldQuat.w,
-          speedKmh: this.physics.speedKmh,
-          steer: this.physics.steerAngle,
-          braking: input.brake,
-          nitro: this.physics.nitroActive,
-          sirens: false,
-          trackS: this.physics.trackU,
-        });
+        // Broadcast local state over NAPMultiplayerBridge if connected (zero-alloc packet)
+        const bp = this._bridgePacket;
+        bp.x = this.physics.pos.x;
+        bp.y = this.physics.pos.y;
+        bp.z = this.physics.pos.z;
+        bp.qx = this.physics.worldQuat.x;
+        bp.qy = this.physics.worldQuat.y;
+        bp.qz = this.physics.worldQuat.z;
+        bp.qw = this.physics.worldQuat.w;
+        bp.speedKmh = this.physics.speedKmh;
+        bp.steer = this.physics.steerAngle;
+        bp.braking = input.brake;
+        bp.nitro = this.physics.nitroActive;
+        bp.sirens = false;
+        bp.trackS = this.physics.trackU;
+        this.bridge.sendLocalState(bp);
 
         // Smoothly interpolate any connected multiplayer peer vehicles
         for (const entry of this.remoteCars.values()) {
@@ -12883,21 +13112,21 @@ class ApexHorizonGame {
 
       // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, volumetric headlight cones, blue/violet N2O flames)
       const visualBoost = this.physics.nitroActive || (this.physics.boostPadTimer > 0);
-      this.supercar.updateVisuals(dt, {
-        forwardSpeed: this.physics.forwardSpeed,
-        speedKmh: this.physics.speedKmh,
-        steerAngle: this.physics.steerAngle,
-        braking: input.brake,
-        driftSlip: this.physics.driftSlip,
-        nitroActive: visualBoost,
-        grounded: this.physics.grounded,
-        suspensionHeave: this.physics.suspensionHeave,
-        pitchAngle: this.physics.pitchAngle,
-        rollAngle: this.physics.rollAngle,
-        inTunnel: this.physics.inTunnel,
-        darkness,
-        weatherMode: this.env.weatherMode,
-      });
+      const cv = this._carVisParams;
+      cv.forwardSpeed = this.physics.forwardSpeed;
+      cv.speedKmh = this.physics.speedKmh;
+      cv.steerAngle = this.physics.steerAngle;
+      cv.braking = input.brake;
+      cv.driftSlip = this.physics.driftSlip;
+      cv.nitroActive = visualBoost;
+      cv.grounded = this.physics.grounded;
+      cv.suspensionHeave = this.physics.suspensionHeave;
+      cv.pitchAngle = this.physics.pitchAngle;
+      cv.rollAngle = this.physics.rollAngle;
+      cv.inTunnel = this.physics.inTunnel;
+      cv.darkness = darkness;
+      cv.weatherMode = this.env.weatherMode;
+      this.supercar.updateVisuals(dt, cv);
 
       this._updateCamera(dt);
       this.env.update(dt, this.elapsed, this.camera.position, this.physics.pos);
@@ -12907,31 +13136,33 @@ class ApexHorizonGame {
         this.puddles.update(this.elapsed, this.physics.lastTrackSample, this.env.nightFactor, this.env.sunsetFactor, this.env.weatherMode);
       }
 
-      // Update PMREM environment map on time-of-day mood transitions
-      this.envUpdateTimer += dt;
-      if (this.envUpdateTimer >= this.envUpdateInterval) {
-        this.envUpdateTimer = 0;
-        this._updateEnvironmentMap();
+      // Baked PMREM already swaps once per weather switch; only poll during continuous 24h auto/clock cycles
+      if (this.env.weatherMode === 'auto' || this.env.weatherMode === 'clock') {
+        this.envUpdateTimer += dt;
+        if (this.envUpdateTimer >= this.envUpdateInterval) {
+          this.envUpdateTimer = 0;
+          this._updateEnvironmentMap();
+        }
       }
 
-      // Update procedural Web Audio engine
-      this.audio.update(dt, {
-        rpmNorm: this.physics.rpmNorm,
-        gear: this.physics.gear,
-        speedKmh: this.physics.speedKmh,
-        throttle: rawInput.gas ? 1 : 0,
-        nitroActive: visualBoost,
-        driftSlip: this.physics.driftSlip,
-        grounded: this.physics.grounded,
-        inTunnel: this.physics.inTunnel,
-        onCurb: this.physics.onCurb,
-        policeActive: this.started && this.gameMode === 'chase' && this.police.isPursuitActive(),
-        nearestCopDist: this.police.nearestDist,
-        nearestCopApproachSpeed: this.police.nearestApproachSpeed,
-        wantedLevel: this.police.wantedLevel,
-        bustProgress: this.police.bustProgress,
-        paused: !this.started || this.paused,
-      });
+      // Update procedural Web Audio engine (zero-alloc params)
+      const ap = this._audioParams;
+      ap.rpmNorm = this.physics.rpmNorm;
+      ap.gear = this.physics.gear;
+      ap.speedKmh = this.physics.speedKmh;
+      ap.throttle = rawInput.gas ? 1 : 0;
+      ap.nitroActive = visualBoost;
+      ap.driftSlip = this.physics.driftSlip;
+      ap.grounded = this.physics.grounded;
+      ap.inTunnel = this.physics.inTunnel;
+      ap.onCurb = this.physics.onCurb;
+      ap.policeActive = this.started && this.gameMode === 'chase' && this.police.isPursuitActive();
+      ap.nearestCopDist = this.police.nearestDist;
+      ap.nearestCopApproachSpeed = this.police.nearestApproachSpeed;
+      ap.wantedLevel = this.police.wantedLevel;
+      ap.bustProgress = this.police.bustProgress;
+      ap.paused = !this.started || this.paused;
+      this.audio.update(dt, ap);
 
       if (this.started) {
         this._updateHUD();
@@ -12954,22 +13185,22 @@ class ApexHorizonGame {
     const heatShimmer = this.started && this.cameraMode !== 'hood'
       ? (boostVisual ? 1.0 : THREE.MathUtils.clamp((this.physics.rpmNorm - 0.55) * 0.65, 0, 0.35))
       : 0;
-    const { sunScreen, sunFlareVis, godRayStrength } = this._computeSunScreenParams();
+    const sunInfo = this._computeSunScreenParams();
 
-    this.post.render(this.scene, this.camera, {
-      elapsed: this.elapsed,
-      bloomThreshold: 0.85 + this.env.dayFactor * 0.05,
-      bloomStrength: 0.42 + this.env.sunsetFactor * 0.18 + this.env.nightFactor * 0.32 + (this.physics.inTunnel ? 0.18 : 0),
-      godRayStrength,
-      motionBlur,
-      speedLines: Math.min(1.0, speedLines),
-      heatShimmer,
-      exposure: 1.05 + this.env.nightFactor * 0.14,
-      sunScreen,
-      sunFlareVis,
-      sunsetFactor: this.env.sunsetFactor,
-      bustRed: this.gameMode === 'chase' ? this.police.bustProgress : 0,
-    });
+    const pp = this._postParams;
+    pp.elapsed = this.elapsed;
+    pp.bloomThreshold = 0.85 + this.env.dayFactor * 0.05;
+    pp.bloomStrength = 0.42 + this.env.sunsetFactor * 0.18 + this.env.nightFactor * 0.32 + (this.physics.inTunnel ? 0.18 : 0);
+    pp.godRayStrength = sunInfo.godRayStrength;
+    pp.motionBlur = motionBlur;
+    pp.speedLines = Math.min(1.0, speedLines);
+    pp.heatShimmer = heatShimmer;
+    pp.exposure = 1.05 + this.env.nightFactor * 0.14;
+    pp.sunScreen = sunInfo.sunScreen;
+    pp.sunFlareVis = sunInfo.sunFlareVis;
+    pp.sunsetFactor = this.env.sunsetFactor;
+    pp.bustRed = this.gameMode === 'chase' ? this.police.bustProgress : 0;
+    this.post.render(this.scene, this.camera, pp);
 
     if (this._debugFreezeFramesLeft > 0) {
       this._debugFreezeFramesLeft -= 1;
