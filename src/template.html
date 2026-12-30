@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="description" content="Apex Horizon — Standalone 100% Offline 3D Coastal Supercar Racing & Police Chase Game" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b101b'/%3E%3Cpath d='M12 40 L26 20 L52 24 L42 40 Z' fill='%23e8be58'/%3E%3C/svg%3E" />
+  <title>APEX HORIZON — Coastal 3D Racing &amp; Police Chase</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #060a12;
+      color: #f4f6fa;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      touch-action: none;
+    }
+
+    #game-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Ultra-Minimal Frosted Glass Token (~22-25% opacity, razor-thin gold outline) */
+    .glass-btn {
+      background: rgba(12, 16, 24, 0.24);
+      border: 1px solid rgba(226, 188, 102, 0.52);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: rgba(248, 244, 232, 0.94);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
+      touch-action: none;
+    }
+    .glass-btn:active, .glass-btn.active {
+      background: rgba(226, 188, 102, 0.34);
+      border-color: rgba(255, 224, 140, 0.95);
+      transform: scale(0.94);
+    }
+
+    /* HUD Layer - 90%+ Open Screen */
+    #hud-root {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.35s ease;
+      z-index: 10;
+    }
+    #hud-root.visible {
+      opacity: 1;
+    }
+
+    /* Top Minimal Bar */
+    .hud-top {
+      position: absolute;
+      top: max(10px, env(safe-area-inset-top));
+      left: max(12px, env(safe-area-inset-left));
+      right: max(12px, env(safe-area-inset-right));
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .hud-telemetry {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 11px;
+      border-radius: 12px;
+      background: rgba(10, 14, 22, 0.22);
+      border: 1px solid rgba(226, 188, 102, 0.42);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+
+    .speed-block {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+    }
+    #hud-speed {
+      font-size: 26px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.03em;
+      line-height: 1;
+      text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+    }
+    .speed-unit {
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      color: rgba(232, 198, 118, 0.88);
+    }
+
+    .gear-badge {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid rgba(226, 188, 102, 0.65);
+      background: rgba(226, 188, 102, 0.15);
+      color: #ffdc82;
+      font-size: 13px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .rpm-bar {
+      width: 56px;
+      height: 3px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+      margin-top: 3px;
+    }
+    #hud-rpm-fill {
+      width: 15%;
+      height: 100%;
+      background: #e8be58;
+      border-radius: 99px;
+    }
+
+    #hud-wanted {
+      display: none;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding-left: 8px;
+      border-left: 1px solid rgba(226, 188, 102, 0.28);
+    }
+    #hud-stars {
+      font-size: 13px;
+      letter-spacing: 1.5px;
+      color: #ffd05a;
+      text-shadow: 0 0 8px rgba(255, 90, 60, 0.65);
+      line-height: 1;
+    }
+    #hud-bust-wrap {
+      width: 68px;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 99px;
+      overflow: hidden;
+      opacity: 0;
+      transition: opacity 0.2s;
+    }
+    #hud-bust-fill {
+      width: 0%;
+      height: 100%;
+      background: #ff2b38;
+    }
+
+    #hud-race {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-left: 8px;
+      border-left: 1px solid rgba(226, 188, 102, 0.28);
+    }
+    .race-pos-badge {
+      display: flex;
+      align-items: baseline;
+      gap: 1px;
+      padding: 2px 7px;
+      border-radius: 7px;
+      background: rgba(226, 188, 102, 0.18);
+      border: 1px solid rgba(226, 188, 102, 0.68);
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+    #hud-pos-num {
+      font-size: 18px;
+      font-weight: 900;
+      color: #ffe08a;
+      text-shadow: 0 0 10px rgba(232, 190, 88, 0.55);
+    }
+    .race-pos-total {
+      font-size: 10px;
+      font-weight: 700;
+      color: rgba(244, 240, 224, 0.72);
+    }
+    .race-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    #hud-race-lap {
+      color: #f4f6fa;
+    }
+    #hud-race-timer {
+      color: #ffcf68;
+    }
+
+    /* Top-Right Compact Pills */
+    .hud-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 5px;
+      pointer-events: auto;
+    }
+    .pill-btn {
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      white-space: nowrap;
+    }
+    .pill-btn.chase-active {
+      border-color: rgba(255, 96, 88, 0.82);
+      background: rgba(180, 28, 36, 0.34);
+      color: #ffd8d4;
+    }
+    .pill-btn.muted-state {
+      border-color: rgba(255, 130, 120, 0.55);
+      color: rgba(255, 180, 172, 0.86);
+    }
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+    }
+
+    /* Kinetic Event Toast */
+    #hud-toast {
+      position: absolute;
+      top: 56px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(10, 14, 22, 0.42);
+      border: 1px solid rgba(226, 188, 102, 0.65);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      opacity: 0;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+      white-space: nowrap;
+    }
+    #hud-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Bottom-Left Minimal Steering Pads */
+    .ctrl-left-cluster {
+      position: absolute;
+      bottom: max(14px, env(safe-area-inset-bottom));
+      left: max(14px, env(safe-area-inset-left));
+      display: flex;
+      gap: 10px;
+      pointer-events: auto;
+    }
+    .steer-btn {
+      width: 54px;
+      height: 50px;
+      border-radius: 14px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    /* Bottom-Right Minimal Gas, Brake/Drift & Small Nitro Trigger */
+    .ctrl-right-cluster {
+      position: absolute;
+      bottom: max(14px, env(safe-area-inset-bottom));
+      right: max(14px, env(safe-area-inset-right));
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      pointer-events: auto;
+    }
+    .pedal-col {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+    }
+    .pedal-btn {
+      border-radius: 14px;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      flex-direction: column;
+      gap: 2px;
+    }
+    #ctrl-brake {
+      width: 52px;
+      height: 48px;
+      border-color: rgba(255, 110, 96, 0.55);
+    }
+    #ctrl-gas {
+      width: 54px;
+      height: 62px;
+    }
+    #ctrl-nitro {
+      position: relative;
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      font-size: 9px;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      margin-bottom: 4px;
+    }
+    .nitro-svg {
+      position: absolute;
+      inset: -1px;
+      width: 48px;
+      height: 48px;
+      transform: rotate(-90deg);
+      pointer-events: none;
+    }
+
+    /* Launch Showcase Overlay */
+    #launch-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: center;
+      padding: max(22px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+      background: linear-gradient(180deg, rgba(5, 8, 16, 0.58) 0%, rgba(5, 8, 16, 0.06) 42%, rgba(5, 8, 16, 0.68) 100%);
+      transition: opacity 0.4s ease, visibility 0.4s ease;
+    }
+    #launch-overlay.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .launch-header {
+      text-align: center;
+    }
+    .launch-title {
+      margin: 0;
+      font-size: clamp(24px, 4.5vw, 40px);
+      font-weight: 800;
+      letter-spacing: 0.22em;
+      color: #f8f5ec;
+      text-shadow: 0 2px 24px rgba(0, 0, 0, 0.72);
+    }
+    .launch-sub {
+      margin: 5px 0 0;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.24em;
+      color: rgba(232, 198, 118, 0.9);
+      text-transform: uppercase;
+    }
+
+    .launch-footer {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      max-width: 420px;
+    }
+
+    .swatch-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(10, 14, 22, 0.38);
+      border: 1px solid rgba(226, 188, 102, 0.38);
+      backdrop-filter: blur(10px);
+    }
+    .paint-dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .paint-dot.selected {
+      transform: scale(1.18);
+      border-color: #ffe08a;
+      box-shadow: 0 0 12px rgba(232, 190, 88, 0.75);
+    }
+
+    .mode-row {
+      display: flex;
+      gap: 8px;
+    }
+    .chip-btn {
+      padding: 7px 13px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.11em;
+      background: rgba(12, 16, 24, 0.36);
+      border: 1px solid rgba(226, 188, 102, 0.36);
+      color: rgba(240, 242, 248, 0.82);
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+    }
+    .chip-btn.selected {
+      background: rgba(226, 188, 102, 0.28);
+      border-color: #ffdc82;
+      color: #fff6dc;
+    }
+
+    #btn-start-drive {
+      padding: 12px 44px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, rgba(224, 176, 72, 0.88), rgba(182, 132, 42, 0.92));
+      border: 1px solid #ffe49b;
+      color: #0b0e14;
+      font-size: 13px;
+      font-weight: 900;
+      letter-spacing: 0.24em;
+      cursor: pointer;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+      transition: transform 0.12s ease;
+    }
+    #btn-start-drive:active {
+      transform: scale(0.96);
+    }
+
+    .controls-hint {
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: rgba(235, 240, 248, 0.65);
+      text-align: center;
+    }
+
+    /* Pause & Settings Modal */
+    #pause-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(5, 8, 16, 0.62);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    #pause-modal.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 440px;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: rgba(12, 16, 26, 0.86);
+      border: 1px solid rgba(226, 188, 102, 0.48);
+      border-radius: 18px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(226, 188, 102, 0.22);
+      padding-bottom: 10px;
+    }
+    .modal-head h2 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.18em;
+      color: #ffdc82;
+    }
+
+    .setting-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .setting-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: rgba(220, 226, 236, 0.68);
+      text-transform: uppercase;
+    }
+    .setting-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .bridge-box {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(226, 188, 102, 0.2);
+      font-size: 10px;
+      letter-spacing: 0.07em;
+      color: rgba(220, 232, 245, 0.8);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .modal-footer {
+      display: flex;
+      gap: 8px;
+      padding-top: 6px;
+    }
+    .modal-footer button {
+      flex: 1;
+      padding: 10px 8px;
+      border-radius: 10px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      cursor: pointer;
+    }
+    .btn-primary-gold {
+      background: linear-gradient(135deg, #dfb048, #b6842a);
+      border: 1px solid #ffe49b;
+      color: #0b0e14;
+    }
+    .btn-secondary-glass {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(226, 188, 102, 0.42);
+      color: #f4f6fa;
+    }
+
+    /* Finish Podium Modal */
+    #podium-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 35;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(5, 8, 16, 0.68);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    #podium-modal.open {
+      display: flex;
+    }
+    .podium-banner {
+      text-align: center;
+      padding: 8px 0 4px;
+    }
+    #podium-title {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 900;
+      letter-spacing: 0.16em;
+      color: #ffe08a;
+      text-shadow: 0 2px 18px rgba(232, 190, 88, 0.5);
+    }
+    #podium-summary {
+      margin: 5px 0 0;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      color: rgba(232, 238, 248, 0.78);
+      font-variant-numeric: tabular-nums;
+    }
+    #podium-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .podium-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.045);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .podium-row.is-player {
+      background: rgba(226, 188, 102, 0.22);
+      border-color: rgba(255, 224, 138, 0.78);
+      color: #fff8e2;
+    }
+    .podium-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .podium-rank {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.09);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 900;
+      color: #ffdc82;
+    }
+    .podium-rank.r1 { background: rgba(246, 206, 86, 0.34); color: #ffe89e; }
+    .podium-rank.r2 { background: rgba(208, 220, 236, 0.26); color: #eef4fc; }
+    .podium-rank.r3 { background: rgba(210, 132, 74, 0.30); color: #ffd4b0; }
+    .podium-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      flex-shrink: 0;
+    }
+    .podium-time {
+      font-size: 11px;
+      color: rgba(235, 240, 248, 0.85);
+      letter-spacing: 0.06em;
+    }
+
+    /* Mobile Portrait Compact Responsive Tuning (keeps 90%+ open screen & clear framing) */
+    @media (max-width: 560px) {
+      .hud-top {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        top: max(8px, env(safe-area-inset-top));
+        left: max(10px, env(safe-area-inset-left));
+        right: max(10px, env(safe-area-inset-right));
+      }
+      .hud-telemetry {
+        justify-content: space-between;
+        padding: 4px 10px;
+        gap: 8px;
+      }
+      #hud-speed {
+        font-size: 22px;
+      }
+      .hud-actions {
+        justify-content: flex-end;
+        gap: 4px;
+      }
+      .pill-btn {
+        height: 26px;
+        padding: 0 8px;
+        font-size: 9px;
+      }
+      .icon-btn {
+        width: 26px;
+        height: 26px;
+        font-size: 10px;
+      }
+      #hud-toast {
+        top: 86px;
+        font-size: 10px;
+      }
+      .ctrl-left-cluster {
+        bottom: max(12px, env(safe-area-inset-bottom));
+        left: max(10px, env(safe-area-inset-left));
+        gap: 8px;
+      }
+      .ctrl-right-cluster {
+        bottom: max(12px, env(safe-area-inset-bottom));
+        right: max(10px, env(safe-area-inset-right));
+        gap: 7px;
+      }
+      .steer-btn {
+        width: 48px;
+        height: 46px;
+        font-size: 16px;
+      }
+      #ctrl-brake {
+        width: 46px;
+        height: 44px;
+      }
+      #ctrl-gas {
+        width: 48px;
+        height: 56px;
+      }
+      #ctrl-nitro {
+        width: 44px;
+        height: 44px;
+      }
+      .nitro-svg {
+        width: 44px;
+        height: 44px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Minimal Launch Showcase Overlay -->
+  <div id="launch-overlay">
+    <div class="launch-header">
+      <h1 class="launch-title">APEX HORIZON</h1>
+      <p class="launch-sub">6-Car Coastal Supercar Race &bull; Offline WebGL2</p>
+    </div>
+
+    <div class="launch-footer">
+      <div class="mode-row">
+        <button class="chip-btn selected" data-mode="race">PURE RACE (6 CARS)</button>
+        <button class="chip-btn" data-mode="chase">POLICE CHASE</button>
+      </div>
+
+      <div class="swatch-row" title="Supercar Paint Finish">
+        <button class="paint-dot selected" data-paint="gold" style="background: linear-gradient(135deg,#f6d27a,#a67416);" aria-label="Liquid Gold"></button>
+        <button class="paint-dot" data-paint="rosso" style="background: linear-gradient(135deg,#ef2b3d,#880814);" aria-label="Rosso Corsa Red"></button>
+        <button class="paint-dot" data-paint="sapphire" style="background: linear-gradient(135deg,#3385ff,#092c78);" aria-label="Sapphire Blue"></button>
+        <button class="paint-dot" data-paint="emerald" style="background: linear-gradient(135deg,#1cc478,#054a2b);" aria-label="Emerald"></button>
+        <button class="paint-dot" data-paint="carbon" style="background: repeating-linear-gradient(45deg,#2a303c,#2a303c 3px,#13161c 3px,#13161c 6px);" aria-label="Stealth Carbon"></button>
+        <button class="paint-dot" data-paint="silver" style="background: linear-gradient(135deg,#edf2f8,#7a8696);" aria-label="Titanium Silver"></button>
+      </div>
+
+      <button id="btn-start-drive">RACE</button>
+      <div class="controls-hint">TOUCH CORNERS OR WASD / ARROWS &bull; SHIFT N2O &bull; C CAM &bull; T SKY &bull; M MUTE &bull; P PAUSE</div>
+    </div>
+  </div>
+
+  <!-- Ultra-Minimal Transparent In-Game HUD (90%+ Open Screen) -->
+  <div id="hud-root">
+    <div class="hud-top">
+      <div class="hud-telemetry">
+        <div>
+          <div class="speed-block">
+            <span id="hud-speed">0</span>
+            <span class="speed-unit">KM/H</span>
+          </div>
+          <div class="rpm-bar"><div id="hud-rpm-fill"></div></div>
+        </div>
+        <div class="gear-badge" id="hud-gear">1</div>
+
+        <div id="hud-race">
+          <div class="race-pos-badge" aria-label="Race Position">
+            <span id="hud-pos-num">4</span><span class="race-pos-total">/6</span>
+          </div>
+          <div class="race-meta">
+            <span id="hud-race-lap">LAP 1/3</span>
+            <span id="hud-race-timer">0:00.00</span>
+          </div>
+        </div>
+
+        <div id="hud-wanted">
+          <div id="hud-stars">★☆☆☆☆</div>
+          <div id="hud-bust-wrap"><div id="hud-bust-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button id="btn-mode" class="glass-btn pill-btn" title="Toggle Race / Police Chase"><span id="btn-mode-label">RACE</span></button>
+        <button id="btn-time" class="glass-btn pill-btn"><span id="btn-time-label">AUTO • DAY</span></button>
+        <button id="btn-cam" class="glass-btn pill-btn"><span id="btn-cam-label">CAM</span></button>
+        <button id="btn-mute-top" class="glass-btn pill-btn" aria-label="Toggle Audio"><span id="btn-mute-label">SFX</span></button>
+        <button id="btn-pause" class="glass-btn icon-btn" aria-label="Pause">II</button>
+      </div>
+    </div>
+
+    <div id="hud-toast">6-CAR COASTAL RACE • GO!</div>
+
+    <!-- Bottom-Left Minimal Steering -->
+    <div class="ctrl-left-cluster">
+      <button id="ctrl-left" class="glass-btn steer-btn" aria-label="Steer Left">◀</button>
+      <button id="ctrl-right" class="glass-btn steer-btn" aria-label="Steer Right">▶</button>
+    </div>
+
+    <!-- Bottom-Right Minimal Nitro, Brake/Drift & Gas -->
+    <div class="ctrl-right-cluster">
+      <button id="ctrl-nitro" class="glass-btn" aria-label="Nitro Boost">
+        <svg class="nitro-svg" viewBox="0 0 48 48">
+          <circle cx="24" cy="24" r="22" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2.2" />
+          <circle id="nitro-ring-fill" cx="24" cy="24" r="22" fill="none" stroke="#e8be58" stroke-width="2.4" stroke-dasharray="138.23" stroke-dashoffset="0" stroke-linecap="round" />
+        </svg>
+        <span>N2O</span>
+      </button>
+      <div class="pedal-col">
+        <button id="ctrl-brake" class="glass-btn pedal-btn" aria-label="Brake and Drift">DRIFT</button>
+        <button id="ctrl-gas" class="glass-btn pedal-btn" aria-label="Accelerate">GAS</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Finish Podium Standings Modal -->
+  <div id="podium-modal">
+    <div class="modal-card">
+      <div class="podium-banner">
+        <h2 id="podium-title">1ST PLACE &bull; VICTORY</h2>
+        <p id="podium-summary">TOTAL 0:00.00 &bull; BEST LAP 0:00.00</p>
+      </div>
+      <div id="podium-list"></div>
+      <div class="modal-footer">
+        <button id="btn-podium-chase" class="btn-secondary-glass">POLICE CHASE</button>
+        <button id="btn-podium-again" class="btn-primary-gold">RACE AGAIN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Frosted Glass Pause & Settings Modal -->
+  <div id="pause-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>GARAGE &amp; SETTINGS</h2>
+        <button id="btn-toggle-audio" class="chip-btn selected">AUDIO: ON</button>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">Game Mode</span>
+        <div class="setting-row">
+          <button class="chip-btn selected" data-mode="race">PURE RACE (6 CARS)</button>
+          <button class="chip-btn" data-mode="chase">POLICE CHASE</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">Pearlescent Clearcoat Paint</span>
+        <div class="setting-row">
+          <button class="chip-btn selected" data-paint="gold">LIQUID GOLD</button>
+          <button class="chip-btn" data-paint="rosso">ROSSO CORSA</button>
+          <button class="chip-btn" data-paint="sapphire">SAPPHIRE</button>
+          <button class="chip-btn" data-paint="emerald">EMERALD</button>
+          <button class="chip-btn" data-paint="carbon">STEALTH CARBON</button>
+          <button class="chip-btn" data-paint="silver">TITANIUM SILVER</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">Graphics Preset</span>
+        <div class="setting-row">
+          <button class="chip-btn" data-quality="lite">LITE</button>
+          <button class="chip-btn selected" data-quality="high">HIGH</button>
+          <button class="chip-btn" data-quality="ultra">ULTRA</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">Dynamic Sky &amp; Cycle</span>
+        <div class="setting-row">
+          <button class="chip-btn selected" data-tod="auto">AUTO CYCLE</button>
+          <button class="chip-btn" data-tod="clock">DEVICE CLOCK</button>
+          <button class="chip-btn" data-tod="day">MORNING</button>
+          <button class="chip-btn" data-tod="sunset">SUNSET</button>
+          <button class="chip-btn" data-tod="night">AURORA NIGHT</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">Steering &amp; Multiplayer Bridge</span>
+        <div class="setting-row">
+          <button id="btn-toggle-tilt" class="chip-btn">TILT STEER: OFF</button>
+        </div>
+        <div class="bridge-box">
+          <span>window.NAPMultiplayerBridge</span>
+          <span id="bridge-status-text" style="color:#ffdc82;">READY</span>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-reset-car" class="btn-secondary-glass">RESET ROAD</button>
+        <button id="btn-restart" class="btn-secondary-glass">RESTART</button>
+        <button id="btn-resume" class="btn-primary-gold">RESUME</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- __INLINE_BUNDLE__ -->
+</body>
+</html>

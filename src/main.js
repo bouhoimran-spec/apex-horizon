@@ -1,0 +1,1231 @@
+import * as THREE from 'three';
+import { CoastalTrack } from './track.js';
+import { MirrorPuddleSystem } from './puddles.js';
+import { CoastalEnvironment } from './environment.js';
+import { HyperSupercar, SUPERCAR_PAINTS } from './car.js';
+import { VehiclePhysics, PoliceChaseManager, RaceManager } from './physics.js';
+import { CinematicPostPipeline, RacingVFXSystem } from './vfx.js';
+import { RacingAudioEngine } from './audio.js';
+import { installNAPMultiplayerBridge } from './bridge.js';
+
+class ApexHorizonGame {
+  constructor() {
+    this.canvas = document.getElementById('game-canvas');
+    this.started = false;
+    this.paused = false;
+    this.gameMode = 'race'; // 'race' (6-car default) | 'chase' (optional Police Chase)
+    this.cameraMode = 'chase'; // 'chase' | 'hood' | 'cinematic'
+    this.graphicsPreset = 'high'; // 'lite' | 'high' | 'ultra'
+    this.tiltEnabled = false;
+    this.tiltSteer = 0;
+
+    // Input state (simultaneous multi-touch + keyboard + optional tilt)
+    this.keys = new Set();
+    this.touchInput = { left: false, right: false, gas: false, brake: false, nitro: false };
+
+    // Camera physics state
+    this.camPos = new THREE.Vector3(0, 12, 265);
+    this.camLookAt = new THREE.Vector3(0, 8, 240);
+    this.camShake = 0;
+    this.camRoll = 0;
+    this.camFov = 60;
+    this.showcaseAngle = 0;
+
+    // Remote multiplayer cars rendered when NAPMultiplayerBridge connects peers
+    this.remoteCars = new Map();
+
+    // Environment reflection update cadence
+    this.envUpdateTimer = 0;
+    this.envUpdateInterval = 0.8;
+
+    // Optional debug freeze state (only active when ?freeze=1 is explicitly supplied in URL)
+    this._debugFrozen = false;
+    this._debugFreezeFramesLeft = 0;
+    this._debugCamOverride = null;
+
+    this._initRenderer();
+    this._initWorld();
+    this._initBridge();
+    this._bindControls();
+    this._bindUI();
+    this.setGraphicsPreset('high');
+    this.env.update(0, 0, this.camera.position, this.physics.pos);
+    this._updateEnvironmentMap();
+    this._applyDebugParams();
+
+    this.lastTime = performance.now();
+    this.elapsed = 0;
+    this._loop = this._loop.bind(this);
+    requestAnimationFrame(this._loop);
+  }
+
+  _initRenderer() {
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
+    this.isSoftwareRenderer = false;
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        const rend = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+        this.isSoftwareRenderer = /swiftshader|llvmpipe|software|mesa offscreen/i.test(rend);
+      }
+    } catch {}
+    this.needsPausedRender = true;
+    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / Math.max(1, window.innerHeight), 0.35, 3200);
+
+    // Pre-filtered PMREM Environment Reflection Maps (Day / Sunset / Dark-Sky Aurora Night)
+    // Generated ONCE at boot via PMREMGenerator -> silky PBR clearcoat metallic IBL with zero per-frame stall!
+    const pmremGen = new THREE.PMREMGenerator(this.renderer);
+    pmremGen.compileEquirectangularShader();
+    this.envMaps = {};
+    for (const mood of ['day', 'sunset', 'night']) {
+      const equirect = this._createProceduralEnvMap(mood);
+      const pmremRT = pmremGen.fromEquirectangular(equirect);
+      this.envMaps[mood] = pmremRT.texture;
+      equirect.dispose();
+    }
+    pmremGen.dispose();
+    this.activeEnvKey = null;
+
+    // Cinematic HDR Selective Bloom + Volumetric God Rays + ACES + Radial Motion Blur + Heat Shimmer + Lens Flare
+    const rw = Math.floor(window.innerWidth * this.renderer.getPixelRatio());
+    const rh = Math.floor(window.innerHeight * this.renderer.getPixelRatio());
+    this.post = new CinematicPostPipeline(this.renderer, rw, rh);
+
+    window.addEventListener('resize', () => this._onResize());
+  }
+
+  _createProceduralEnvMap(mood) {
+    const w = 512;
+    const h = 256;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    if (mood === 'day') {
+      grad.addColorStop(0.0, '#0c46b5');
+      grad.addColorStop(0.28, '#3f96ec');
+      grad.addColorStop(0.48, '#cceaff');
+      grad.addColorStop(0.51, '#125468'); // turquoise-sapphire ocean bounce
+      grad.addColorStop(0.74, '#18202c');
+      grad.addColorStop(1.0, '#090c12');
+    } else if (mood === 'sunset') {
+      grad.addColorStop(0.0, '#181c4a');
+      grad.addColorStop(0.28, '#8a3952');
+      grad.addColorStop(0.47, '#ff9642');
+      grad.addColorStop(0.51, '#4c2c2e');
+      grad.addColorStop(0.75, '#181620');
+      grad.addColorStop(1.0, '#0a0910');
+    } else {
+      // Zero-light-pollution obsidian starry night + crisp aurora reflection bands!
+      grad.addColorStop(0.0, '#01030a');
+      grad.addColorStop(0.25, '#04121e');
+      grad.addColorStop(0.46, '#071426');
+      grad.addColorStop(0.50, '#0e1624');
+      grad.addColorStop(0.75, '#080b12');
+      grad.addColorStop(1.0, '#04060a');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    if (mood === 'day' || mood === 'sunset') {
+      // Crisp solar specular reflection hotspot for clearcoat car curves & wet asphalt
+      const sx = mood === 'day' ? w * 0.65 : w * 0.72;
+      const sy = mood === 'day' ? h * 0.28 : h * 0.43;
+      const sunGrad = ctx.createRadialGradient(sx, sy, 3, sx, sy, 68);
+      sunGrad.addColorStop(0, mood === 'day' ? 'rgba(255,255,244,1.0)' : 'rgba(255,235,180,1.0)');
+      sunGrad.addColorStop(0.28, mood === 'day' ? 'rgba(255,244,210,0.68)' : 'rgba(255,150,64,0.7)');
+      sunGrad.addColorStop(1, 'rgba(255,220,160,0)');
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(0, 0, w, h * 0.62);
+
+      // Studio-grade crisp sky reflection horizon band across metallic curves
+      ctx.fillStyle = mood === 'day' ? 'rgba(255,255,255,0.34)' : 'rgba(255,198,132,0.34)';
+      ctx.fillRect(0, h * 0.465, w, 9);
+    } else {
+      // Crisp emerald-cyan Aurora reflection ribbon in upper hemisphere
+      const aurGrad = ctx.createLinearGradient(0, h * 0.14, w, h * 0.34);
+      aurGrad.addColorStop(0, 'rgba(18, 240, 155, 0.55)');
+      aurGrad.addColorStop(0.45, 'rgba(32, 210, 255, 0.62)');
+      aurGrad.addColorStop(0.8, 'rgba(115, 85, 255, 0.42)');
+      aurGrad.addColorStop(1, 'rgba(18, 240, 155, 0.55)');
+      ctx.fillStyle = aurGrad;
+      ctx.fillRect(0, h * 0.19, w, 24);
+
+      // Crisp pinpoint stars in reflection map
+      ctx.fillStyle = 'rgba(235, 245, 255, 0.9)';
+      for (let i = 0; i < 160; i++) {
+        const px = ((i * 197) % w);
+        const py = ((i * 89) % Math.floor(h * 0.45));
+        ctx.fillRect(px, py, 1.5, 1.5);
+      }
+
+      // Warm golden-amber & cool-white waterfront building highlights right on the horizon
+      for (let x = 0; x < w; x += 10) {
+        const bh = 6 + ((x * 17) % 18);
+        ctx.fillStyle = x % 20 === 0 ? 'rgba(255, 206, 110, 0.72)' : 'rgba(130, 215, 255, 0.52)';
+        ctx.fillRect(x, h * 0.485 - bh, 4, bh);
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  _onResize() {
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+    const pr = this.renderer.getPixelRatio();
+    this.post.resize(Math.floor(w * pr), Math.floor(h * pr));
+  }
+
+  _initWorld() {
+    this.audio = new RacingAudioEngine();
+    this.track = new CoastalTrack(this.scene);
+    this.puddles = new MirrorPuddleSystem(this.scene, this.track);
+    this.env = new CoastalEnvironment(this.scene, this.track);
+    this.supercar = new HyperSupercar('gold');
+    this.scene.add(this.supercar.root);
+
+    this.vfx = new RacingVFXSystem(this.scene);
+
+    this.physics = new VehiclePhysics(this.track, this.supercar, {
+      onLanding: (impactVel, jumpDist) => {
+        this.camShake = Math.min(1.0, this.camShake + impactVel * 0.045);
+        this.audio.triggerImpact(Math.min(1, impactVel / 18), false);
+        if (impactVel > 11) {
+          this.vfx.emitSparks(
+            this.physics.pos.clone().add(new THREE.Vector3(0, 0.2, 0)),
+            this.physics.vel,
+            new THREE.Vector3(0, 1, 0),
+            12,
+            this.physics.pos.y + 0.04
+          );
+        }
+        if (jumpDist > 20) {
+          this.showToast(`AIRTIME ${Math.round(jumpDist)}M • +${Math.round(jumpDist * 15)}`);
+        }
+      },
+      onWallScrape: (_side, speed) => {
+        this.camShake = Math.max(this.camShake, Math.min(0.42, speed * 0.004));
+        if (Math.random() < 0.25) {
+          this.audio.triggerImpact(0.28, true);
+        }
+      },
+      onLapComplete: (completedLap, lapTime, bestTime) => {
+        const fmt = this._formatTime(lapTime);
+        const tag = lapTime <= bestTime + 0.01 ? 'NEW BEST!' : `LAP ${completedLap + 1}`;
+        this.showToast(`${tag} • ${fmt}`);
+      },
+    });
+
+    this.police = new PoliceChaseManager(this.scene, this.track, {
+      onWantedChange: (lvl) => {
+        this.showToast(`WANTED LEVEL ${'★'.repeat(lvl)}`, '#ff4848');
+      },
+      onTakedown: (count, pos) => {
+        this.camShake = Math.min(1.0, this.camShake + 0.55);
+        this.audio.triggerImpact(0.92, true);
+        this.vfx.emitSparks(pos.clone().add(new THREE.Vector3(0, 0.6, 0)), this.physics.vel, new THREE.Vector3(0, 1, 0), 20, pos.y + 0.05);
+        this.showToast(`INTERCEPTOR TAKEDOWN #${count} • +500`, '#45dcff');
+      },
+      onPoliceCollision: (pos, isRoadblock) => {
+        this.camShake = Math.min(1.0, this.camShake + (isRoadblock ? 0.65 : 0.32));
+        this.audio.triggerImpact(isRoadblock ? 0.85 : 0.5, true);
+        this.vfx.emitSparks(pos.clone().add(new THREE.Vector3(0, 0.5, 0)), this.physics.vel, new THREE.Vector3(0, 1, 0), 12, pos.y + 0.05);
+      },
+      onRoadblockEvaded: () => {
+        this.showToast('ROADBLOCK EVADED • +350', '#ffcf68');
+      },
+      onPursuitEvaded: () => {
+        this.showToast('PURSUIT EVADED!', '#45dcff');
+      },
+      onBusted: () => {
+        this.showToast('BUSTED! RESETTING PURSUIT...', '#ff3842');
+        setTimeout(() => {
+          this.physics.resetToStart();
+          this.police.reset(this.physics.trackU);
+        }, 2000);
+      },
+    });
+
+    this.race = new RaceManager(this.scene, this.track, {
+      onCheckpoint: (cpIdx, raceTime, pos, lap, totalLaps) => {
+        this.showToast(`CHECKPOINT ${cpIdx}/3 • P${pos}/${this.race.totalRacers} • ${this._formatTime(raceTime)}`, '#ffdc82');
+      },
+      onRaceFinish: (pos, totalTime, bestLap, standings) => {
+        this._showPodium(pos, totalTime, bestLap, standings);
+      },
+      onRivalCollision: (pos) => {
+        this.camShake = Math.min(1.0, this.camShake + 0.28);
+        this.audio.triggerImpact(0.42, true);
+        this.vfx.emitSparks(pos.clone().add(new THREE.Vector3(0, 0.48, 0)), this.physics.vel, new THREE.Vector3(0, 1, 0), 10, pos.y + 0.05);
+      },
+    });
+    this.race.syncPlayerPaint(this.supercar.currentPaint);
+    this.race.setModeActive(this.gameMode === 'race');
+    this.police.setModeActive(this.gameMode === 'chase');
+
+    // Position camera cleanly behind car on boot
+    this._snapCameraBehindCar();
+  }
+
+  _initBridge() {
+    this.bridge = installNAPMultiplayerBridge({
+      onPeerConnected: (endpointId, peer) => {
+        if (!this.remoteCars.has(endpointId)) {
+          const remoteCar = new HyperSupercar(peer.paint || 'rosso', { isAI: true });
+          this.scene.add(remoteCar.root);
+          this.remoteCars.set(endpointId, {
+            car: remoteCar,
+            targetPos: new THREE.Vector3(),
+            targetQuat: new THREE.Quaternion(),
+          });
+        }
+        this.showToast(`PEER CONNECTED • ${endpointId.slice(0, 6).toUpperCase()}`, '#45dcff');
+        this._refreshBridgeUI();
+      },
+      onRemoteState: (endpointId, pkt) => {
+        const entry = this.remoteCars.get(endpointId);
+        if (!entry || !pkt.p || !pkt.q) return;
+        entry.targetPos.set(pkt.p[0], pkt.p[1], pkt.p[2]);
+        entry.targetQuat.set(pkt.q[0], pkt.q[1], pkt.q[2], pkt.q[3]);
+      },
+      onPeerDisconnected: (endpointId) => {
+        const entry = this.remoteCars.get(endpointId);
+        if (entry) {
+          this.scene.remove(entry.car.root);
+          this.remoteCars.delete(endpointId);
+        }
+        this._refreshBridgeUI();
+      },
+      onDisconnected: () => {
+        for (const entry of this.remoteCars.values()) {
+          this.scene.remove(entry.car.root);
+        }
+        this.remoteCars.clear();
+        this._refreshBridgeUI();
+      },
+    });
+  }
+
+  _updateEnvironmentMap() {
+    if (!this.env || !this.envMaps) return;
+    const targetKey = this.env.nightFactor > 0.5 ? 'night' : (this.env.sunsetFactor > 0.4 ? 'sunset' : 'day');
+    if (targetKey !== this.activeEnvKey) {
+      this.activeEnvKey = targetKey;
+      this.scene.environment = this.envMaps[targetKey];
+    }
+  }
+
+  setGraphicsPreset(preset) {
+    this.graphicsPreset = preset;
+    const dpr = window.devicePixelRatio || 1;
+    const cap = this.isSoftwareRenderer ? 0.85 : 2.0;
+    if (preset === 'lite') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.0, cap));
+      this.renderer.shadowMap.enabled = false;
+      this.envUpdateInterval = 6.0;
+    } else if (preset === 'high') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.25, cap));
+      this.renderer.shadowMap.enabled = !this.isSoftwareRenderer;
+      this.envUpdateInterval = 2.8;
+    } else {
+      // ultra
+      this.renderer.setPixelRatio(Math.min(dpr, 1.65, cap));
+      this.renderer.shadowMap.enabled = true;
+      this.envUpdateInterval = 1.4;
+    }
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    this.renderer.setSize(w, h, false);
+    const pr = this.renderer.getPixelRatio();
+    this.post.setQuality(preset, Math.floor(w * pr), Math.floor(h * pr));
+    if (this.puddles) this.puddles.setQuality(preset, this.isSoftwareRenderer);
+    this.needsPausedRender = true;
+    this._syncSettingsHighlights();
+  }
+
+  _hidePodium() {
+    const modal = document.getElementById('podium-modal');
+    if (modal) modal.classList.remove('open');
+  }
+
+  _showPodium(pos, totalTime, bestLap, standings) {
+    const modal = document.getElementById('podium-modal');
+    const titleEl = document.getElementById('podium-title');
+    const summaryEl = document.getElementById('podium-summary');
+    const listEl = document.getElementById('podium-list');
+    if (!modal || !listEl) return;
+
+    const ordinals = ['1ST', '2ND', '3RD', '4TH', '5TH', '6TH'];
+    const ord = ordinals[Math.max(0, Math.min(5, pos - 1))] || `${pos}TH`;
+    const tag = pos === 1 ? 'VICTORY' : (pos <= 3 ? 'PODIUM FINISH' : 'RACE COMPLETE');
+    if (titleEl) titleEl.textContent = `${ord} PLACE • ${tag}`;
+    const bestStr = Number.isFinite(bestLap) && bestLap > 0 && bestLap < 9999 ? this._formatTime(bestLap) : '--:--.--';
+    if (summaryEl) summaryEl.textContent = `TOTAL ${this._formatTime(totalTime)} • BEST LAP ${bestStr}`;
+
+    const paintDots = {
+      gold: '#e8be58',
+      rosso: '#e62234',
+      sapphire: '#2e7fff',
+      emerald: '#1bc478',
+      carbon: '#39414f',
+      silver: '#dbe4ef',
+    };
+
+    listEl.innerHTML = '';
+    standings.forEach((entry, idx) => {
+      const rank = idx + 1;
+      const row = document.createElement('div');
+      row.className = `podium-row${entry.isPlayer ? ' is-player' : ''}`;
+      const timeStr = entry.finishTime !== null ? this._formatTime(entry.finishTime) : '--:--.--';
+      const dotColor = paintDots[entry.paint] || '#e8be58';
+      row.innerHTML = `<div class="podium-left"><span class="podium-rank r${rank}">${rank}</span><span class="podium-dot" style="background:${dotColor}"></span><span>${entry.name}</span></div><span class="podium-time">${timeStr}</span>`;
+      listEl.appendChild(row);
+    });
+
+    modal.classList.add('open');
+    this.needsPausedRender = true;
+  }
+
+  setGameMode(mode, resetPositions = false) {
+    const normalized = mode === 'chase' ? 'chase' : 'race';
+    const modeChanged = this.gameMode !== normalized;
+    this.gameMode = normalized;
+    this._hidePodium();
+
+    const isRace = normalized === 'race';
+    this.police.setModeActive(!isRace);
+    this.race.setModeActive(isRace);
+
+    if (resetPositions || (modeChanged && this.started)) {
+      this.physics.resetToStart();
+      if (isRace) {
+        this.race.reset(this.physics.trackU);
+      } else {
+        this.police.reset(this.physics.trackU);
+      }
+      this._snapCameraBehindCar();
+    } else if (isRace) {
+      this.race.reset(this.physics.trackU);
+    }
+
+    const raceEl = document.getElementById('hud-race');
+    const wantedEl = document.getElementById('hud-wanted');
+    if (raceEl) raceEl.style.display = isRace ? 'flex' : 'none';
+    if (wantedEl) wantedEl.style.display = isRace ? 'none' : 'flex';
+
+    const modeBtn = document.getElementById('btn-mode');
+    const modeLbl = document.getElementById('btn-mode-label');
+    if (modeLbl) modeLbl.textContent = isRace ? 'RACE' : 'CHASE';
+    if (modeBtn) modeBtn.classList.toggle('chase-active', !isRace);
+
+    const startBtn = document.getElementById('btn-start-drive');
+    if (startBtn) startBtn.textContent = isRace ? 'RACE' : 'DRIVE';
+
+    this._syncSettingsHighlights();
+  }
+
+  toggleMute() {
+    this.audio.setMuted(!this.audio.muted);
+    const muted = this.audio.muted;
+    const muteBtn = document.getElementById('btn-toggle-audio');
+    if (muteBtn) {
+      muteBtn.textContent = muted ? 'AUDIO: MUTED' : 'AUDIO: ON';
+      muteBtn.classList.toggle('selected', !muted);
+    }
+    const topBtn = document.getElementById('btn-mute-top');
+    const topLbl = document.getElementById('btn-mute-label');
+    if (topLbl) topLbl.textContent = muted ? 'MUTE' : 'SFX';
+    if (topBtn) topBtn.classList.toggle('muted-state', muted);
+  }
+
+  _applyDebugParams() {
+    if (typeof window === 'undefined' || !window.location || !window.location.search) return;
+    const qs = new URLSearchParams(window.location.search);
+    if (!qs.toString()) return;
+
+    const quality = qs.get('quality');
+    if (quality && ['lite', 'high', 'ultra'].includes(quality)) {
+      this.setGraphicsPreset(quality);
+    }
+
+    const paint = qs.get('paint');
+    if (paint && SUPERCAR_PAINTS[paint]) {
+      this.supercar.setPaint(paint);
+      this.race.syncPlayerPaint(paint);
+    }
+
+    const time = qs.get('time');
+    if (time && ['auto', 'day', 'sunset', 'night'].includes(time)) {
+      this.env.setCycleMode(time);
+      if (qs.has('hour')) {
+        const hr = parseFloat(qs.get('hour'));
+        if (Number.isFinite(hr)) this.env.timeOfDay = hr;
+      }
+      this.env.update(0, 0, this.camera.position, this.physics.pos);
+      this._updateEnvironmentMap();
+    }
+
+    const mode = qs.get('mode');
+    if (mode && ['race', 'chase'].includes(mode)) {
+      this.setGameMode(mode);
+    }
+
+    if (qs.get('start') === '1' || qs.has('u') || qs.has('drive') || qs.has('cam') || qs.get('podium') === '1') {
+      this.startGame();
+      const ov = document.getElementById('launch-overlay');
+      if (ov) {
+        ov.style.transition = 'none';
+        ov.style.display = 'none';
+      }
+    }
+
+    if (qs.has('u')) {
+      const uVal = parseFloat(qs.get('u'));
+      const latVal = qs.has('lat') ? parseFloat(qs.get('lat')) : 0;
+      const spdKmh = qs.has('speed') ? parseFloat(qs.get('speed')) : 165;
+      if (Number.isFinite(uVal)) {
+        this.physics.placeAtTrackU(uVal, Number.isFinite(latVal) ? latVal : 0, (Number.isFinite(spdKmh) ? spdKmh : 165) / 3.6);
+        if (this.gameMode === 'race') {
+          this.race.reset(this.physics.trackU);
+        } else {
+          this.police.reset(this.physics.trackU);
+        }
+      }
+    }
+
+    const driveSec = parseFloat(qs.get('drive') || '0');
+    const useNitro = qs.get('nitro') === '1';
+    const darkness = Math.min(1, this.env.nightFactor + this.env.sunsetFactor * 0.5);
+    if (Number.isFinite(driveSec) && driveSec > 0) {
+      const steps = Math.min(600, Math.round(driveSec * 60));
+      const fixedDt = 1 / 60;
+      for (let i = 0; i < steps; i++) {
+        const samp = this.physics.lastTrackSample;
+        const f = samp ? samp.frame : this.track.getFrameAtU(this.physics.trackU);
+        const trackHeading = Math.atan2(-f.tangent.x, -f.tangent.z);
+        let dH = trackHeading - this.physics.heading;
+        while (dH > Math.PI) dH -= Math.PI * 2;
+        while (dH < -Math.PI) dH += Math.PI * 2;
+        const latErr = samp ? samp.lateral : 0;
+        const steer = THREE.MathUtils.clamp(dH * 2.2 + latErr * 0.08, -1, 1);
+        this.physics.update(fixedDt, { steer, gas: true, brake: false, nitro: useNitro });
+        this.supercar.backfireTimer = Math.max(0, this.supercar.backfireTimer - fixedDt);
+        if (this.gameMode === 'race') {
+          this.race.update(fixedDt, this.physics, darkness);
+        } else {
+          this.police.update(fixedDt, this.physics, this.graphicsPreset !== 'lite');
+        }
+        this._snapCameraBehindCar();
+        this.vfx.update(fixedDt, this.physics, this.race.active ? this.race.rivals : null, this.camPos);
+        this.elapsed += fixedDt;
+      }
+    }
+
+    const cam = qs.get('cam');
+    if (cam && ['chase', 'hood', 'cinematic'].includes(cam)) {
+      this.cameraMode = cam;
+      const lbl = document.getElementById('btn-cam-label');
+      if (lbl) lbl.textContent = cam === 'cinematic' ? 'CINE' : (cam === 'chase' ? 'CAM' : cam.toUpperCase());
+    } else if (cam === 'closeup' || cam === 'police' || cam === 'sky' || cam === 'ocean' || cam === 'puddle') {
+      this._debugCamOverride = cam;
+      if (cam === 'police') {
+        const len = this.track.totalLength;
+        this.setGameMode('chase');
+        this.police._spawnUnit(0, this.physics.trackU + 6.5 / len, -3.2, 45);
+        this.police._spawnUnit(1, this.physics.trackU + 14.0 / len, 3.6, 45);
+        this.police.update(0.016, this.physics, true);
+      }
+    }
+
+    this._snapCameraBehindCar();
+    this.supercar.updateVisuals(0.016, {
+      forwardSpeed: this.physics.forwardSpeed,
+      speedKmh: this.physics.speedKmh,
+      steerAngle: this.physics.steerAngle,
+      braking: false,
+      nitroActive: useNitro,
+      grounded: this.physics.grounded,
+      suspensionHeave: this.physics.suspensionHeave,
+      pitchAngle: this.physics.pitchAngle,
+      rollAngle: this.physics.rollAngle,
+      inTunnel: this.physics.inTunnel,
+      darkness,
+    });
+    this.env.update(0, this.elapsed, this.camera.position, this.physics.pos);
+    this._updateEnvironmentMap();
+    this._updateHUD();
+
+    if (qs.get('podium') === '1') {
+      this.race.raceTime = 142.38;
+      this.race.finished = true;
+      this.physics.lap = this.race.totalLaps + 1;
+      this.physics.bestLapTime = 46.12;
+      const standings = [
+        { isPlayer: true, name: 'YOU', paint: this.supercar.currentPaint, finishTime: 142.38 },
+        { isPlayer: false, name: 'V. ROSSI', paint: this.race.rivals[0].paint, finishTime: 143.14 },
+        { isPlayer: false, name: 'K. SATO', paint: this.race.rivals[1].paint, finishTime: 144.62 },
+        { isPlayer: false, name: 'E. VANCE', paint: this.race.rivals[2].paint, finishTime: 146.05 },
+        { isPlayer: false, name: 'M. KOVACS', paint: this.race.rivals[3].paint, finishTime: 147.88 },
+        { isPlayer: false, name: 'L. MOREAU', paint: this.race.rivals[4].paint, finishTime: 149.21 },
+      ];
+      this._showPodium(1, 142.38, 46.12, standings);
+    }
+
+    if (qs.get('freeze') === '1') {
+      this._debugFreezeFramesLeft = 3;
+    }
+  }
+
+  cycleCamera() {
+    const order = ['chase', 'hood', 'cinematic'];
+    const idx = (order.indexOf(this.cameraMode) + 1) % order.length;
+    this.cameraMode = order[idx];
+    const lbl = document.getElementById('btn-cam-label');
+    if (lbl) lbl.textContent = this.cameraMode === 'cinematic' ? 'CINE' : (this.cameraMode === 'chase' ? 'CAM' : 'HOOD');
+  }
+
+  cycleTimeMode() {
+    const order = ['auto', 'day', 'sunset', 'night'];
+    const cur = this.env.cycleMode === 'clock' ? 'auto' : this.env.cycleMode;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    this.env.setCycleMode(next);
+    this.env.update(0, this.elapsed || 0, this.camera.position, this.physics.pos);
+    this._updateEnvironmentMap();
+    const timeEl = document.getElementById('btn-time-label');
+    if (timeEl) timeEl.textContent = this.env.getTimeLabel();
+    this._syncSettingsHighlights();
+  }
+
+  togglePause(forceState = null) {
+    if (!this.started) return;
+    this.paused = forceState !== null ? forceState : !this.paused;
+    const modal = document.getElementById('pause-modal');
+    if (modal) modal.classList.toggle('open', this.paused);
+    this._refreshBridgeUI();
+  }
+
+  showToast(text, accent = '#ffcf68') {
+    const el = document.getElementById('hud-toast');
+    if (!el) return;
+    el.textContent = text;
+    el.style.borderColor = accent;
+    el.style.color = accent;
+    el.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2100);
+  }
+
+  _bindControls() {
+    // Keyboard controls for desktop & WebView Bluetooth keyboards
+    window.addEventListener('keydown', (e) => {
+      const code = e.code;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+        e.preventDefault();
+      }
+      this.keys.add(code);
+      if (code === 'KeyC') this.cycleCamera();
+      if (code === 'KeyT') this.cycleTimeMode();
+      if (code === 'KeyM') this.toggleMute();
+      if (code === 'KeyP' || code === 'Escape') this.togglePause();
+      if (code === 'KeyR' && this.started && !this.paused) this.physics.resetToNearestRoad();
+      if (code === 'Enter' && !this.started) this.startGame();
+    });
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+    });
+
+    // Multi-touch frosted-glass button bindings (PointerEvents with capture so fingers never drop!)
+    const bindHold = (id, field) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const down = (e) => {
+        e.preventDefault();
+        this.audio.init();
+        this.touchInput[field] = true;
+        el.classList.add('active');
+        try { el.setPointerCapture(e.pointerId); } catch {}
+      };
+      const up = (e) => {
+        e.preventDefault();
+        this.touchInput[field] = false;
+        el.classList.remove('active');
+      };
+      el.addEventListener('pointerdown', down, { passive: false });
+      el.addEventListener('pointerup', up, { passive: false });
+      el.addEventListener('pointercancel', up, { passive: false });
+      el.addEventListener('lostpointercapture', up);
+    };
+
+    bindHold('ctrl-left', 'left');
+    bindHold('ctrl-right', 'right');
+    bindHold('ctrl-gas', 'gas');
+    bindHold('ctrl-brake', 'brake');
+    bindHold('ctrl-nitro', 'nitro');
+
+    // Optional Accelerometer / Tilt Steering
+    window.addEventListener('deviceorientation', (e) => {
+      if (!this.tiltEnabled) {
+        this.tiltSteer = 0;
+        return;
+      }
+      // Landscape tilt uses beta, portrait uses gamma
+      const isLandscape = window.innerWidth > window.innerHeight;
+      const raw = isLandscape ? (e.beta || 0) : (e.gamma || 0);
+      const norm = THREE.MathUtils.clamp(-raw / 26, -1, 1);
+      this.tiltSteer = Math.abs(norm) < 0.06 ? 0 : norm;
+    });
+  }
+
+  _bindUI() {
+    // Launch screen start button
+    const startBtn = document.getElementById('btn-start-drive');
+    if (startBtn) startBtn.addEventListener('click', () => this.startGame());
+
+    // Top minimal bar triggers
+    document.getElementById('btn-mode')?.addEventListener('click', () => {
+      const next = this.gameMode === 'race' ? 'chase' : 'race';
+      this.setGameMode(next, true);
+      this.showToast(
+        next === 'race' ? '6-CAR COASTAL RACE • GO!' : 'POLICE CHASE ACTIVATED!',
+        next === 'race' ? '#ffcf68' : '#ff4d4d'
+      );
+    });
+    document.getElementById('btn-time')?.addEventListener('click', () => this.cycleTimeMode());
+    document.getElementById('btn-cam')?.addEventListener('click', () => this.cycleCamera());
+    document.getElementById('btn-mute-top')?.addEventListener('click', () => this.toggleMute());
+    document.getElementById('btn-pause')?.addEventListener('click', () => this.togglePause());
+
+    // Finish Podium actions
+    document.getElementById('btn-podium-again')?.addEventListener('click', () => {
+      this._hidePodium();
+      this.setGameMode('race', true);
+      this.showToast('6-CAR COASTAL RACE • GO!');
+    });
+    document.getElementById('btn-podium-chase')?.addEventListener('click', () => {
+      this._hidePodium();
+      this.setGameMode('chase', true);
+      this.showToast('EVADE THE INTERCEPTORS!', '#ff4d4d');
+    });
+
+    // Pause modal actions
+    document.getElementById('btn-resume')?.addEventListener('click', () => this.togglePause(false));
+    document.getElementById('btn-reset-car')?.addEventListener('click', () => {
+      this.physics.resetToNearestRoad();
+      this.togglePause(false);
+    });
+    document.getElementById('btn-restart')?.addEventListener('click', () => {
+      this._hidePodium();
+      this.physics.resetToStart();
+      if (this.gameMode === 'race') {
+        this.race.reset(this.physics.trackU);
+      } else {
+        this.police.reset(this.physics.trackU);
+      }
+      this._snapCameraBehindCar();
+      this.togglePause(false);
+    });
+
+    // Paint swatches (both launch screen and pause menu)
+    document.querySelectorAll('[data-paint]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-paint');
+        this.supercar.setPaint(key);
+        this.race.syncPlayerPaint(key);
+        this._syncSettingsHighlights();
+      });
+    });
+
+    // Mode buttons
+    document.querySelectorAll('[data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setGameMode(btn.getAttribute('data-mode'));
+      });
+    });
+
+    // Graphics preset buttons
+    document.querySelectorAll('[data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setGraphicsPreset(btn.getAttribute('data-quality'));
+      });
+    });
+
+    // Time of day mode buttons in settings
+    document.querySelectorAll('[data-tod]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.env.setCycleMode(btn.getAttribute('data-tod'));
+        this.env.update(0, this.elapsed || 0, this.camera.position, this.physics.pos);
+        this._updateEnvironmentMap();
+        const timeEl = document.getElementById('btn-time-label');
+        if (timeEl) timeEl.textContent = this.env.getTimeLabel();
+        this._syncSettingsHighlights();
+      });
+    });
+
+    // Tilt steering toggle
+    const tiltBtn = document.getElementById('btn-toggle-tilt');
+    if (tiltBtn) {
+      tiltBtn.addEventListener('click', async () => {
+        if (!this.tiltEnabled && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          try { await DeviceOrientationEvent.requestPermission(); } catch {}
+        }
+        this.tiltEnabled = !this.tiltEnabled;
+        tiltBtn.textContent = this.tiltEnabled ? 'TILT STEER: ON' : 'TILT STEER: OFF';
+        tiltBtn.classList.toggle('selected', this.tiltEnabled);
+      });
+    }
+
+    // Audio mute toggle (pause modal synced with top-bar quick mute button)
+    const muteBtn = document.getElementById('btn-toggle-audio');
+    if (muteBtn) {
+      muteBtn.addEventListener('click', () => this.toggleMute());
+    }
+
+    this._syncSettingsHighlights();
+  }
+
+  _syncSettingsHighlights() {
+    this.needsPausedRender = true;
+    document.querySelectorAll('[data-paint]').forEach((b) => {
+      b.classList.toggle('selected', b.getAttribute('data-paint') === this.supercar.currentPaint);
+    });
+    document.querySelectorAll('[data-mode]').forEach((b) => {
+      b.classList.toggle('selected', b.getAttribute('data-mode') === this.gameMode);
+    });
+    document.querySelectorAll('[data-quality]').forEach((b) => {
+      b.classList.toggle('selected', b.getAttribute('data-quality') === this.graphicsPreset);
+    });
+    document.querySelectorAll('[data-tod]').forEach((b) => {
+      b.classList.toggle('selected', b.getAttribute('data-tod') === this.env.cycleMode);
+    });
+  }
+
+  _refreshBridgeUI() {
+    const el = document.getElementById('bridge-status-text');
+    if (!el || !this.bridge) return;
+    const st = this.bridge.getStatus();
+    el.textContent = st.connected
+      ? `CONNECTED (${st.peerCount} PEER • ${st.mode.toUpperCase()})`
+      : `READY • ${st.nativeAvailable ? 'ANDROID NEARBY LINKED' : 'LOCAL BRIDGE READY'}`;
+  }
+
+  startGame() {
+    if (this.started) return;
+    this.started = true;
+    this.audio.init();
+    const overlay = document.getElementById('launch-overlay');
+    if (overlay) overlay.classList.add('hidden');
+    const hud = document.getElementById('hud-root');
+    if (hud) hud.classList.add('visible');
+    this.setGameMode(this.gameMode);
+    this._snapCameraBehindCar();
+    this.showToast(
+      this.gameMode === 'chase' ? 'EVADE THE INTERCEPTORS!' : '6-CAR COASTAL RACE • GO!',
+      this.gameMode === 'chase' ? '#ff4d4d' : '#ffcf68'
+    );
+  }
+
+  _snapCameraBehindCar() {
+    const isPortrait = this.camera.aspect < 1.0;
+    const speedRatio = Math.min(1, this.physics.speedKmh / 360);
+    const backDist = 5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (this.physics.nitroActive ? 0.55 : 0);
+    const height = 2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2;
+    const lookY = isPortrait ? 0.72 : 1.05;
+    const back = new THREE.Vector3(0, height, backDist).applyQuaternion(this.physics.worldQuat);
+    this.camPos.copy(this.physics.pos).add(back);
+    this.camLookAt.copy(this.physics.pos).add(new THREE.Vector3(0, lookY, -7.5).applyQuaternion(this.physics.worldQuat));
+    if (this.started) {
+      this.camFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (this.physics.nitroActive ? 6 : 0);
+      this.camera.fov = this.camFov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLookAt);
+  }
+
+  _getCurrentInput() {
+    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchInput.left;
+    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchInput.right;
+    const gas = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchInput.gas;
+    const brake = this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.keys.has('Space') || this.touchInput.brake;
+    const nitro = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyN') || this.touchInput.nitro;
+
+    let steer = 0;
+    if (left) steer += 1;
+    if (right) steer -= 1;
+    if (steer === 0 && this.tiltEnabled) steer = this.tiltSteer;
+
+    return { steer, gas, brake, nitro };
+  }
+
+  _updateCamera(dt) {
+    if (this._debugCamOverride) {
+      const p = this.physics;
+      const mode = this._debugCamOverride;
+      if (mode === 'closeup') {
+        const off = new THREE.Vector3(3.1, 1.32, -4.1).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(p.pos).add(off);
+        this.camera.lookAt(p.pos.x, p.pos.y + 0.62, p.pos.z);
+        return;
+      }
+      if (mode === 'police' && this.police.units[0]?.active) {
+        const copPos = this.police.units[0].pos;
+        const off = new THREE.Vector3(-4.6, 1.55, -5.2).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(copPos).add(off);
+        this.camera.lookAt(copPos.x + 0.4, copPos.y + 0.72, copPos.z + 0.2);
+        return;
+      }
+      if (mode === 'puddle') {
+        const off = new THREE.Vector3(1.8, 1.15, 5.8).applyQuaternion(p.worldQuat);
+        this.camera.position.copy(p.pos).add(off);
+        const look = new THREE.Vector3(0.4, 0.35, -3.5).applyQuaternion(p.worldQuat).add(p.pos);
+        this.camera.lookAt(look);
+        return;
+      }
+      if (mode === 'sky') {
+        this.camera.position.set(p.pos.x, p.pos.y + 2.4, p.pos.z + 5.0);
+        this.camera.lookAt(p.pos.x + 12, p.pos.y + 26, p.pos.z - 42);
+        return;
+      }
+      if (mode === 'ocean') {
+        this.camera.position.set(p.pos.x + 10, p.pos.y + 14, p.pos.z + 6);
+        this.camera.lookAt(p.pos.x + 195, p.pos.y - 6, p.pos.z - 120);
+        return;
+      }
+    }
+
+    if (!this.started) {
+      // Dramatic low hero showcase orbit around the hypercar on the glistening coastal waterfront!
+      this.showcaseAngle += dt * 0.24;
+      const radius = 6.2;
+      const ox = Math.sin(this.showcaseAngle) * radius;
+      const oz = Math.cos(this.showcaseAngle) * radius;
+      this.camera.position.set(
+        this.physics.pos.x + ox,
+        this.physics.pos.y + 1.85 + Math.sin(this.showcaseAngle * 0.7) * 0.35,
+        this.physics.pos.z + oz
+      );
+      this.camera.lookAt(this.physics.pos.x, this.physics.pos.y + 0.78, this.physics.pos.z);
+      return;
+    }
+
+    const p = this.physics;
+    const isPortrait = this.camera.aspect < 1.0;
+    const speedRatio = Math.min(1, p.speedKmh / 360);
+
+    // Dynamic FOV boost: 60 deg at rest -> 70 deg top speed -> 76 deg under N2O surge!
+    const targetFov = (this.cameraMode === 'hood' ? 66 : 60) + speedRatio * 10 + (p.nitroActive ? 6 : 0);
+    this.camFov += (targetFov - this.camFov) * Math.min(1, dt * 6.5);
+    this.camera.fov = this.camFov;
+    this.camera.updateProjectionMatrix();
+
+    if (this.cameraMode === 'hood') {
+      const hoodPos = new THREE.Vector3(0, 1.18, -1.28).applyQuaternion(p.worldQuat).add(p.pos);
+      const ahead = new THREE.Vector3(0, 0.96, -24).applyQuaternion(p.worldQuat).add(p.pos);
+      this.camPos.copy(hoodPos);
+      this.camLookAt.copy(ahead);
+    } else if (this.cameraMode === 'cinematic') {
+      const sway = Math.sin(this.elapsed * 0.55) * 2.6;
+      const desiredOffset = new THREE.Vector3(
+        sway,
+        1.75 + (isPortrait ? 0.35 : 0) + Math.cos(this.elapsed * 0.4) * 0.45,
+        5.4 + (isPortrait ? 1.2 : 0) + speedRatio * 1.35
+      ).applyQuaternion(p.worldQuat);
+      const desiredPos = p.pos.clone().add(desiredOffset);
+      this.camPos.lerp(desiredPos, Math.min(1, dt * 5.2));
+      const desiredLook = p.pos.clone().add(new THREE.Vector3(0, isPortrait ? 0.72 : 0.9, -4.5).applyQuaternion(p.worldQuat));
+      this.camLookAt.lerp(desiredLook, Math.min(1, dt * 9.0));
+    } else {
+      // Dynamic Chase Camera: portrait pulls back (+1.2) and up (+0.35) so rear bumper clears bottom HUD buttons
+      const driftSwing = THREE.MathUtils.clamp(-p.lateralSpeed * 0.09, -1.7, 1.7);
+      const backDist = 5.8 + (isPortrait ? 1.2 : 0) + speedRatio * 1.15 + (p.nitroActive ? 0.55 : 0);
+      const height = 2.05 + (isPortrait ? 0.35 : 0) + speedRatio * 0.2;
+      const localOffset = new THREE.Vector3(driftSwing, height, backDist);
+      const worldOffset = localOffset.applyQuaternion(p.worldQuat);
+      const desiredPos = p.pos.clone().add(worldOffset);
+
+      // Keep camera smoothly above ground surface
+      if (p.lastTrackSample) {
+        desiredPos.y = Math.max(desiredPos.y, p.lastTrackSample.groundY + 1.15);
+      }
+
+      const posStiff = Math.min(1, dt * (7.5 + speedRatio * 3.5));
+      this.camPos.lerp(desiredPos, posStiff);
+
+      const lookY = isPortrait ? 0.72 : 1.05;
+      const lookOffset = new THREE.Vector3(driftSwing * 0.25, lookY, -7.5).applyQuaternion(p.worldQuat);
+      const desiredLook = p.pos.clone().add(lookOffset);
+      this.camLookAt.lerp(desiredLook, Math.min(1, dt * 13.0));
+    }
+
+    // Apply impact shake + subtle high-speed micro camera rumble (>190 km/h & N2O)
+    this.camShake = Math.max(0, this.camShake - dt * 2.4);
+    const highSpeedShake = THREE.MathUtils.clamp((p.speedKmh - 190) / 180, 0, 1) * 0.055 + (p.nitroActive ? 0.045 : 0);
+    const totalShake = this.camShake + highSpeedShake;
+    const microX = Math.sin(this.elapsed * 47.0) * highSpeedShake * 0.45 + (Math.random() - 0.5) * this.camShake * 0.42;
+    const microY = Math.cos(this.elapsed * 59.0) * highSpeedShake * 0.38 + (Math.random() - 0.5) * this.camShake * 0.36;
+    const sx = totalShake > 0.001 ? microX : 0;
+    const sy = totalShake > 0.001 ? microY : 0;
+
+    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    this.camera.lookAt(this.camLookAt);
+
+    // Subtle camera banking roll into turns
+    const targetRoll = THREE.MathUtils.clamp(-p.yawRate * 0.032 - (p.lastTrackSample ? p.lastTrackSample.frame.bank * 0.22 : 0), -0.09, 0.09);
+    this.camRoll += (targetRoll - this.camRoll) * Math.min(1, dt * 6.5);
+    this.camera.rotateZ(this.camRoll);
+  }
+
+  _updateHUD() {
+    const p = this.physics;
+    const speedEl = document.getElementById('hud-speed');
+    if (speedEl) speedEl.textContent = String(Math.round(p.speedKmh));
+
+    const gearEl = document.getElementById('hud-gear');
+    if (gearEl) gearEl.textContent = p.gear < 0 ? 'R' : String(p.gear);
+
+    const rpmFill = document.getElementById('hud-rpm-fill');
+    if (rpmFill) {
+      rpmFill.style.width = `${Math.round(p.rpmNorm * 100)}%`;
+      rpmFill.style.background = p.rpmNorm > 0.88 ? '#ff4444' : '#e8be58';
+    }
+
+    // Nitro circular progress ring around bottom-right Nitro button
+    const nitroRing = document.getElementById('nitro-ring-fill');
+    if (nitroRing) {
+      const circ = 138.23; // 2 * PI * 22
+      nitroRing.style.strokeDashoffset = String(circ * (1 - p.nitro));
+      nitroRing.style.stroke = p.nitroActive ? '#45e0ff' : '#e8be58';
+    }
+
+    // Top Time of Day label
+    const timeEl = document.getElementById('btn-time-label');
+    if (timeEl) timeEl.textContent = this.env.getTimeLabel();
+
+    const isRace = this.gameMode === 'race';
+    const raceEl = document.getElementById('hud-race');
+    const wantedEl = document.getElementById('hud-wanted');
+    if (raceEl) raceEl.style.display = isRace ? 'flex' : 'none';
+    if (wantedEl) wantedEl.style.display = isRace ? 'none' : 'flex';
+
+    if (isRace) {
+      const posNumEl = document.getElementById('hud-pos-num');
+      if (posNumEl) posNumEl.textContent = String(this.race.playerPosition);
+      const lapEl = document.getElementById('hud-race-lap');
+      if (lapEl) {
+        const displayLap = Math.min(this.race.totalLaps, Math.max(1, p.lap));
+        lapEl.textContent = `LAP ${displayLap}/${this.race.totalLaps}`;
+      }
+      const timerEl = document.getElementById('hud-race-timer');
+      if (timerEl) timerEl.textContent = this._formatTime(this.race.raceTime);
+    } else {
+      const starsEl = document.getElementById('hud-stars');
+      if (starsEl) {
+        const w = this.police.wantedLevel;
+        starsEl.textContent = '★'.repeat(w) + '☆'.repeat(5 - w);
+      }
+      const bustWrap = document.getElementById('hud-bust-wrap');
+      const bustFill = document.getElementById('hud-bust-fill');
+      if (bustWrap && bustFill) {
+        bustWrap.style.opacity = this.police.bustProgress > 0.02 ? '1' : '0';
+        bustFill.style.width = `${Math.round(this.police.bustProgress * 100)}%`;
+      }
+    }
+  }
+
+  _formatTime(sec) {
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    const ms = Math.floor((sec % 1) * 100);
+    return `${m}:${String(s).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
+  }
+
+  _computeSunScreenParams() {
+    const sunWorld = this.camera.position.clone().addScaledVector(this.env.sunDir, 1500);
+    const proj = sunWorld.project(this.camera);
+    const inFront = proj.z < 1.0 && this.env.sunDir.y > 0.0;
+    const sx = proj.x * 0.5 + 0.5;
+    const sy = proj.y * 0.5 + 0.5;
+    const onScreen = inFront && sx > -0.25 && sx < 1.25 && sy > -0.25 && sy < 1.25;
+    const edgeFade = onScreen
+      ? Math.max(0, 1 - Math.max(Math.abs(sx - 0.5), Math.abs(sy - 0.5)) * 1.45)
+      : 0;
+    const sunVis = (this.env.dayFactor * 0.65 + this.env.sunsetFactor * 1.25) * edgeFade * (this.physics.inTunnel ? 0 : 1);
+    const godRayStrength = (this.env.dayFactor * 0.38 + this.env.sunsetFactor * 0.64) * edgeFade * (this.physics.inTunnel ? 0 : 1);
+    return {
+      sunScreen: new THREE.Vector2(sx, sy),
+      sunFlareVis: THREE.MathUtils.clamp(sunVis, 0, 1),
+      godRayStrength: THREE.MathUtils.clamp(godRayStrength, 0, 0.75),
+    };
+  }
+
+  _loop(now) {
+    if (this._debugFrozen) return;
+    requestAnimationFrame(this._loop);
+    const dt = this._debugFreezeFramesLeft > 0 ? 0.0001 : Math.min(0.05, Math.max(0.001, (now - this.lastTime) * 0.001));
+    this.lastTime = now;
+
+    if (!this.paused) {
+      this.elapsed += dt;
+      const input = this.started ? this._getCurrentInput() : { steer: 0, gas: false, brake: false, nitro: false };
+      const darkness = Math.min(1, this.env.nightFactor + this.env.sunsetFactor * 0.5);
+
+      if (this.started && this._debugFreezeFramesLeft === 0) {
+        this.physics.update(dt, input);
+        if (this.gameMode === 'race') {
+          this.race.update(dt, this.physics, darkness);
+        } else {
+          this.police.update(dt, this.physics, this.graphicsPreset !== 'lite');
+        }
+        this.vfx.update(dt, this.physics, this.race.active ? this.race.rivals : null, this.camera.position);
+
+        // Broadcast local state over NAPMultiplayerBridge if connected
+        this.bridge.sendLocalState({
+          x: this.physics.pos.x,
+          y: this.physics.pos.y,
+          z: this.physics.pos.z,
+          qx: this.physics.worldQuat.x,
+          qy: this.physics.worldQuat.y,
+          qz: this.physics.worldQuat.z,
+          qw: this.physics.worldQuat.w,
+          speedKmh: this.physics.speedKmh,
+          steer: this.physics.steerAngle,
+          braking: input.brake,
+          nitro: this.physics.nitroActive,
+          sirens: false,
+          trackS: this.physics.trackU,
+        });
+
+        // Smoothly interpolate any connected multiplayer peer vehicles
+        for (const entry of this.remoteCars.values()) {
+          entry.car.root.position.lerp(entry.targetPos, Math.min(1, dt * 12));
+          entry.car.root.quaternion.slerp(entry.targetQuat, Math.min(1, dt * 12));
+        }
+      }
+
+      // Update hypercar visual mechanics (clearcoat, wheels, active spoiler, brake glow, nitro flames)
+      this.supercar.updateVisuals(dt, {
+        forwardSpeed: this.physics.forwardSpeed,
+        speedKmh: this.physics.speedKmh,
+        steerAngle: this.physics.steerAngle,
+        braking: input.brake,
+        nitroActive: this.physics.nitroActive,
+        grounded: this.physics.grounded,
+        suspensionHeave: this.physics.suspensionHeave,
+        pitchAngle: this.physics.pitchAngle,
+        rollAngle: this.physics.rollAngle,
+        inTunnel: this.physics.inTunnel,
+        darkness,
+      });
+
+      this._updateCamera(dt);
+      this.env.update(dt, this.elapsed, this.camera.position, this.physics.pos);
+
+      // Update Reflector planar mirror road puddles to match current road plane & mood
+      if (this.puddles) {
+        this.puddles.update(this.elapsed, this.physics.lastTrackSample, this.env.nightFactor, this.env.sunsetFactor);
+      }
+
+      // Update PMREM environment map on time-of-day mood transitions
+      this.envUpdateTimer += dt;
+      if (this.envUpdateTimer >= this.envUpdateInterval) {
+        this.envUpdateTimer = 0;
+        this._updateEnvironmentMap();
+      }
+
+      // Update procedural Web Audio engine
+      this.audio.update(dt, {
+        rpmNorm: this.physics.rpmNorm,
+        gear: this.physics.gear,
+        speedKmh: this.physics.speedKmh,
+        throttle: input.gas ? 1 : 0,
+        nitroActive: this.physics.nitroActive,
+        driftSlip: this.physics.driftSlip,
+        grounded: this.physics.grounded,
+        inTunnel: this.physics.inTunnel,
+        onCurb: this.physics.onCurb,
+        policeActive: this.started && this.gameMode === 'chase' && this.police.isPursuitActive(),
+        nearestCopDist: this.police.nearestDist,
+        nearestCopApproachSpeed: this.police.nearestApproachSpeed,
+        paused: !this.started || this.paused,
+      });
+
+      if (this.started) {
+        this._updateHUD();
+      }
+    }
+
+    if (this.paused) {
+      if (!this.needsPausedRender) return;
+      this.needsPausedRender = false;
+    }
+
+    // Cinematic Post-Processing Render:
+    // Selective HDR Bloom (threshold ~0.85 targeting taillights, N2O flames, streetlamps & sun) + God Rays + Speed Lines + Sunset Glare
+    const speedBlur = THREE.MathUtils.clamp((this.physics.speedKmh - 205) / 195, 0, 0.52);
+    const motionBlur = this.started ? Math.min(1.0, speedBlur + (this.physics.nitroActive ? 0.48 : 0)) : 0;
+    const speedLines = this.started
+      ? THREE.MathUtils.clamp((this.physics.speedKmh - 200) / 150, 0, 0.72) + (this.physics.nitroActive ? 0.45 : 0)
+      : 0;
+    const heatShimmer = this.started && this.cameraMode !== 'hood'
+      ? (this.physics.nitroActive ? 1.0 : THREE.MathUtils.clamp((this.physics.rpmNorm - 0.55) * 0.65, 0, 0.35))
+      : 0;
+    const { sunScreen, sunFlareVis, godRayStrength } = this._computeSunScreenParams();
+
+    this.post.render(this.scene, this.camera, {
+      elapsed: this.elapsed,
+      bloomThreshold: 0.85 + this.env.dayFactor * 0.05,
+      bloomStrength: 0.42 + this.env.sunsetFactor * 0.18 + this.env.nightFactor * 0.32 + (this.physics.inTunnel ? 0.18 : 0),
+      godRayStrength,
+      motionBlur,
+      speedLines: Math.min(1.0, speedLines),
+      heatShimmer,
+      exposure: 1.05 + this.env.nightFactor * 0.14,
+      sunScreen,
+      sunFlareVis,
+      sunsetFactor: this.env.sunsetFactor,
+      bustRed: this.gameMode === 'chase' ? this.police.bustProgress : 0,
+    });
+
+    if (this._debugFreezeFramesLeft > 0) {
+      this._debugFreezeFramesLeft -= 1;
+      if (this._debugFreezeFramesLeft === 0) {
+        this._debugFrozen = true;
+        window.__APEX_READY__ = true;
+      }
+    }
+  }
+}
+
+// Boot once DOM is ready
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => {
+    window.__APEX_GAME__ = new ApexHorizonGame();
+  });
+} else {
+  window.__APEX_GAME__ = new ApexHorizonGame();
+}
