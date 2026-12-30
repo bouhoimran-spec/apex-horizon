@@ -30,7 +30,6 @@ const moduleOrder = [
   'src/bridge.js',
   'src/track.js',
   'src/puddles.js',
-  'src/milkyway.js',
   'src/environment.js',
   'src/car.js',
   'src/physics.js',

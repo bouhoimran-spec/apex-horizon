@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { MILKY_WAY_DATA_URI } from './milkyway.js';
 
 // 1. High-Res 1024x1024 Interior-Mapped Glass Curtain-Wall Skyscraper Atlas
 // Returns { dayTex, nightTex, roughTex, metalTex, cols, rows } with structural mullions, recessed reflective glass
@@ -609,8 +608,6 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uSnowFactor;
   uniform float uVolcanoFactor;
   uniform float uLightning;
-  uniform sampler2D tMilkyWay;
-  uniform float uHasMilkyWay;
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -699,14 +696,10 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     vec3 sunsetCol = mix(sunZenith, sunMid, pow(1.0 - max(elev, 0.0), 1.6));
     sunsetCol = mix(sunsetCol, sunHorizon, pow(1.0 - max(elev, 0.0), 4.6));
 
-    // Zero-Light-Pollution Deep Obsidian-Navy Starry Night Sky (strictly localized low street-level city glow)
-    vec3 nightZenith = vec3(0.0010, 0.0020, 0.0095);
-    vec3 nightHorizon = vec3(0.0038, 0.0082, 0.0235);
-    vec3 nightCol = mix(nightZenith, nightHorizon, pow(1.0 - max(elev, 0.0), 4.8));
-    // Strictly localized warm street-level glow hugging the low downtown horizon (-X side only, zero upper-sky washout)
-    float citySide = smoothstep(0.10, -0.68, dir.x);
-    float lowStreetGlow = exp(-max(elev, 0.0) * 32.0) * smoothstep(-0.02, 0.015, elev) * citySide;
-    nightCol += vec3(0.036, 0.020, 0.009) * lowStreetGlow * (1.0 - uVolcanoFactor) * (1.0 - uRainFactor * 0.6);
+    // Clean Deep Velvety Obsidian-Navy Night Sky (#040712 zenith fading smoothly to #0a1224 horizon — zero gray haze)
+    vec3 nightZenith = vec3(0.00022, 0.00048, 0.00265);
+    vec3 nightHorizon = vec3(0.00115, 0.00365, 0.01650);
+    vec3 nightCol = mix(nightZenith, nightHorizon, pow(1.0 - max(elev, 0.0), 3.6));
 
     // Rainstorm moody dark slate sky
     vec3 rainCol = mix(vec3(0.009, 0.014, 0.024), vec3(0.028, 0.038, 0.056), pow(1.0 - max(elev, 0.0), 2.5));
@@ -758,32 +751,19 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // Crystal-Clear Zero-Light-Pollution Milky Way Photograph + Crisp Stars + Cratered Moon (NIGHT & SNOW)
+    // Crisp, Tiny, Well-Spaced Pinpoint Procedural Stars + Subtly Cratered Moon (zero blur, zero gray haze, zero bands!)
     float starVis = uNightFactor * (1.0 - uVolcanoFactor) * (1.0 - uRainFactor * 0.84);
     if (starVis > 0.02 && elev > -0.02) {
-      float horizonFade = smoothstep(-0.005, 0.11, elev);
+      float horizonFade = smoothstep(0.01, 0.14, elev);
 
-      // 1. Embedded High-Res Milky Way Arch Photograph (1:1 circular stars, zero stretching, zero polygonal ribbons!)
-      if (uHasMilkyWay > 0.5) {
-        float az = atan(dir.x, -dir.z);
-        // Natural wide-angle 180-deg seamless wrap so every star stays circular & Milky Way arches cleanly over bay & skyline
-        float mwU = fract(az / 3.14159265 + 0.54);
-        float mwV = clamp(elev * 1.18, 0.0, 1.0);
-        vec3 mwSrgb = texture2D(tMilkyWay, vec2(mwU, mwV)).rgb;
-        vec3 mwLin = pow(max(mwSrgb, vec3(0.0)), vec3(2.2));
-        float photoVis = starVis * horizonFade * (1.0 - uSnowFactor * 0.35);
-        sky = mix(sky, max(sky, mwLin * 1.45), photoVis);
-      } else {
-        // Fallback crisp starfield while data URI decodes (~1ms)
-        vec3 fallbackStars = starLayer(dir, 140.0, 0.948, 1.25, uTime) * 2.0 + starLayer(dir, 290.0, 0.938, 1.0, uTime) * 1.25;
-        sky += fallbackStars * starVis * horizonFade;
-      }
+      // 1. Clean, well-spaced pinpoint stars across 3 crisp magnitude tiers (no blur, no cloudy bands)
+      vec3 stars = vec3(0.0);
+      stars += starLayer(dir, 130.0, 0.962, 0.88, uTime) * 1.85;
+      stars += starLayer(dir, 240.0, 0.956, 0.74, uTime) * 1.25;
+      stars += starLayer(dir, 410.0, 0.952, 0.62, uTime) * 0.72;
+      sky += stars * starVis * horizonFade;
 
-      // 2. Subtle Twinkling Pinpoint Accent Stars over the sky vault
-      vec3 twinkleStars = starLayer(dir, 175.0, 0.966, 1.12, uTime) * 1.35;
-      sky += twinkleStars * starVis * horizonFade * (1.0 - uSnowFactor * 0.25);
-
-      // 3. Crisp Subtly Cratered Moon Disc + Tight Optical Lunar Halo
+      // 2. Crisp Subtly Cratered Moon Disc + Tight Optical Lunar Halo
       vec3 mDir = normalize(uMoonDir);
       float moonAmt = max(dot(dir, mDir), 0.0);
       sky += vec3(0.16, 0.26, 0.48) * pow(moonAmt, 64.0) * 0.14 * starVis;
@@ -1157,9 +1137,6 @@ export class CoastalEnvironment {
   }
 
   _buildSkyDome() {
-    const fallbackTex = new THREE.DataTexture(new Uint8Array([2, 4, 10, 255]), 1, 1);
-    fallbackTex.needsUpdate = true;
-
     this.skyUniforms = {
       uTime: { value: 0 },
       uSunDir: { value: this.sunDir.clone() },
@@ -1172,25 +1149,7 @@ export class CoastalEnvironment {
       uSnowFactor: { value: 0.0 },
       uVolcanoFactor: { value: 0.0 },
       uLightning: { value: 0.0 },
-      tMilkyWay: { value: fallbackTex },
-      uHasMilkyWay: { value: 0.0 },
     };
-
-    // Decode embedded offline Milky Way photograph onto NIGHT sky dome
-    const mwImg = new Image();
-    mwImg.onload = () => {
-      const mwTex = new THREE.Texture(mwImg);
-      mwTex.wrapS = THREE.RepeatWrapping;
-      mwTex.wrapT = THREE.ClampToEdgeWrapping;
-      mwTex.minFilter = THREE.LinearFilter;
-      mwTex.magFilter = THREE.LinearFilter;
-      mwTex.generateMipmaps = false;
-      mwTex.needsUpdate = true;
-      this.skyUniforms.tMilkyWay.value = mwTex;
-      this.skyUniforms.uHasMilkyWay.value = 1.0;
-      fallbackTex.dispose();
-    };
-    mwImg.src = MILKY_WAY_DATA_URI;
 
     const skyGeo = new THREE.SphereGeometry(2100, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
